@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,13 +15,26 @@ import (
 )
 
 type groupRow struct {
-	Name        string
-	Description string
-	Owners      []string
-	Managed     bool
-	Member      bool
-	Owner       bool
-	Pending     bool
+	Name           string
+	Description    string
+	Owners         []string
+	Managed        bool
+	AdminOwned     bool
+	DeleteApproval bool
+	Member         bool
+	Owner          bool
+	Pending        bool
+}
+
+// Kind is the colour class in the groups lists: native (directory only), user-owned or admin-owned.
+func (g groupRow) Kind() string {
+	switch {
+	case !g.Managed:
+		return "native"
+	case g.AdminOwned:
+		return "admin"
+	}
+	return "user"
 }
 
 func (s *Server) groups(w http.ResponseWriter, r *http.Request) {
@@ -65,22 +79,30 @@ func (s *Server) groups(w http.ResponseWriter, r *http.Request) {
 			fas[strings.ToLower(g.Name)] = true
 		}
 	}
-	isManaged := map[string]bool{}
+	isManaged := map[string]*store.ManagedGroup{}
 	var browse []groupRow
 	for _, g := range managed {
 		if s.reserved(g.Name) || (fas != nil && !fas[strings.ToLower(g.Name)]) {
 			continue
 		}
-		isManaged[strings.ToLower(g.Name)] = true
-		browse = append(browse, groupRow{Name: g.Name, Owners: g.Owners, Managed: true, Member: member[strings.ToLower(g.Name)],
-			Owner: has(g.Owners, se.Username), Pending: pending[g.Name]})
+		isManaged[strings.ToLower(g.Name)] = g
+		browse = append(browse, groupRow{Name: g.Name, Owners: g.Owners, Managed: true, AdminOwned: g.AdminOwned, DeleteApproval: g.DeleteApproval,
+			Member: member[strings.ToLower(g.Name)], Owner: has(g.Owners, se.Username), Pending: pending[g.Name]})
 	}
 	var memberOf []groupRow
 	for _, g := range mine {
-		memberOf = append(memberOf, groupRow{Name: g, Managed: isManaged[strings.ToLower(g)], Member: true})
+		row := groupRow{Name: g, Member: true}
+		if mg := isManaged[strings.ToLower(g)]; mg != nil {
+			row.Managed, row.AdminOwned, row.DeleteApproval = true, mg.AdminOwned, mg.DeleteApproval
+		}
+		memberOf = append(memberOf, row)
 	}
 	greqs, _ := s.store.ListGroupRequests(ctx, "", se.Username, 50)
 	p := s.page(w, r, "Groups", "groups")
+	p.Data["GroupAdminGroup"] = s.settings.Get("group_admin_group")
+	if se.HasRole(RoleGroupAdmin) {
+		p.Data["DeleteRequests"], _ = s.store.ListDeleteRequests(ctx, "", store.StatusPending, 100)
+	}
 	p.Data["MemberOf"] = memberOf
 	p.Data["Browse"] = browse
 	p.Data["Joins"] = joins
@@ -99,14 +121,29 @@ func has(list []string, v string) bool {
 
 // managedCtx is a managed group as seen by the current user.
 type managedCtx struct {
-	dir     directory.Directory
-	group   *directory.Group // nil if missing from the directory
-	mg      *store.ManagedGroup
-	isOwner bool
-	isMod   bool
+	dir          directory.Directory
+	group        *directory.Group // nil if missing from the directory
+	mg           *store.ManagedGroup
+	isOwner      bool
+	isMod        bool
+	isGroupAdmin bool // member of group_admin_group
 }
 
-func (m *managedCtx) canManage() bool { return m.isOwner || m.isMod }
+// canManage: members, join requests, description and ownership options. Admin-owned groups: group admins only.
+func (m *managedCtx) canManage() bool {
+	if m.mg.AdminOwned {
+		return m.isGroupAdmin
+	}
+	return m.isOwner || m.isMod
+}
+
+// canControl: owners, stop managing and delete. Admin-owned groups: group admins only; otherwise moderators.
+func (m *managedCtx) canControl() bool {
+	if m.mg.AdminOwned {
+		return m.isGroupAdmin
+	}
+	return m.isMod
+}
 
 func (s *Server) loadManaged(w http.ResponseWriter, r *http.Request) (*managedCtx, bool) {
 	name := r.PathValue("name")
@@ -121,7 +158,7 @@ func (s *Server) loadManaged(w http.ResponseWriter, r *http.Request) (*managedCt
 		return nil, false
 	}
 	se := sessionFrom(r)
-	m := &managedCtx{dir: dir, mg: mg, isOwner: has(mg.Owners, se.Username), isMod: se.HasRole(RoleModerator)}
+	m := &managedCtx{dir: dir, mg: mg, isOwner: has(mg.Owners, se.Username), isMod: se.HasRole(RoleModerator), isGroupAdmin: se.HasRole(RoleGroupAdmin)}
 	m.group, err = dir.GetGroup(r.Context(), name)
 	if err != nil && !errors.Is(err, directory.ErrNotFound) {
 		s.fail(w, r, http.StatusBadGateway, "The group could not be loaded from the directory.")
@@ -148,7 +185,14 @@ func (s *Server) group(w http.ResponseWriter, r *http.Request) {
 	p.Data["Managed"] = m.mg
 	p.Data["Group"] = m.group
 	p.Data["CanManage"] = m.canManage()
+	p.Data["CanControl"] = m.canControl()
 	p.Data["IsMod"] = m.isMod
+	p.Data["IsGroupAdmin"] = m.isGroupAdmin
+	p.Data["GroupAdminGroup"] = s.settings.Get("group_admin_group")
+	if dr, _ := s.store.ListDeleteRequests(r.Context(), m.mg.Name, store.StatusPending, 1); len(dr) > 0 {
+		p.Data["DeleteRequest"] = dr[0]
+		p.Data["CanDecideDelete"] = m.isGroupAdmin && dr[0].Requester != se.Username
+	}
 	if m.group != nil {
 		p.Data["IsMember"] = has(m.group.Members, se.Username)
 	}
@@ -190,11 +234,14 @@ func (s *Server) joinGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "group.join_requested", m.mg.Name, "")
-	to := s.emailsOf(r.Context(), m.dir, m.mg.Owners)
-	if len(to) == 0 {
+	var to []string
+	if m.mg.AdminOwned {
+		to = s.groupAdminEmails(r.Context(), m.dir, "")
+	} else if to = s.emailsOf(r.Context(), m.dir, m.mg.Owners); len(to) == 0 {
 		to = s.moderatorEmails(r.Context(), m.dir)
 	}
-	s.notifier.Notify(r.Context(), "join_request", to, notify.Data{"Group": m.mg.Name, "Requester": se.Username, "Note": jr.Note, "Link": s.link(back, nil)})
+	s.notifier.Notify(r.Context(), "join_request", to, notify.Data{"Group": m.mg.Name, "Requester": se.Username, "Note": jr.Note, "Link": s.link(back, nil),
+		"AdminOwned": m.mg.AdminOwned, "OwnerGroup": s.settings.Get("group_admin_group")})
 	s.back(w, r, back, "Request sent to the group's owners.", false)
 }
 
@@ -220,7 +267,7 @@ func (s *Server) groupMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	back := s.groupPath(m.mg.Name)
 	if !m.canManage() {
-		s.fail(w, r, http.StatusForbidden, "Only the group's owners and moderators can change its members.")
+		s.fail(w, r, http.StatusForbidden, s.cannotManageMsg(m))
 		return
 	}
 	if m.group == nil {
@@ -272,7 +319,7 @@ func (s *Server) decideJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	back := s.groupPath(m.mg.Name)
 	if !m.canManage() {
-		s.fail(w, r, http.StatusForbidden, "Only the group's owners and moderators can decide join requests.")
+		s.fail(w, r, http.StatusForbidden, s.cannotManageMsg(m))
 		return
 	}
 	jr, err := s.store.GetJoinRequest(r.Context(), r.PathValue("id"))
@@ -314,7 +361,7 @@ func (s *Server) groupDescription(w http.ResponseWriter, r *http.Request) {
 	}
 	back := s.groupPath(m.mg.Name)
 	if !m.canManage() {
-		s.fail(w, r, http.StatusForbidden, "Only the group's owners and moderators can change it.")
+		s.fail(w, r, http.StatusForbidden, s.cannotManageMsg(m))
 		return
 	}
 	d := clean(r.PostFormValue("description"), 256)
@@ -326,13 +373,108 @@ func (s *Server) groupDescription(w http.ResponseWriter, r *http.Request) {
 	s.back(w, r, back, "Description saved.", false)
 }
 
-// groupOwners adds, removes or transfers ownership (moderators).
+// cannotManageMsg explains a refused change to a managed group.
+func (s *Server) cannotManageMsg(m *managedCtx) string {
+	if m.mg.AdminOwned {
+		return "This group is admin-owned: only members of " + s.settings.Get("group_admin_group") + " can change it."
+	}
+	return "Only the group's owners and moderators can change it."
+}
+
+// cannotControlMsg explains a refused owner, stop-managing or delete action.
+func (s *Server) cannotControlMsg(m *managedCtx) string {
+	if m.mg.AdminOwned {
+		return "This group is admin-owned: only members of " + s.settings.Get("group_admin_group") + " can do that."
+	}
+	return "Only moderators can do that."
+}
+
+// groupsHome is where to land after a group is gone: moderators go back to their group list.
+func groupsHome(r *http.Request) string {
+	if sessionFrom(r).HasRole(RoleModerator) {
+		return "/mod/groups"
+	}
+	return "/groups"
+}
+
+// groupSettings sets the ownership options (admin-owned, deletion needs approval). Anyone who manages the group may
+// turn them on; only group admins may turn them off. See DETAILS.md §Group ownership.
+func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.loadManaged(w, r)
+	if !ok {
+		return
+	}
+	back := s.groupPath(m.mg.Name)
+	if !m.canManage() {
+		s.fail(w, r, http.StatusForbidden, s.cannotManageMsg(m))
+		return
+	}
+	ctx := r.Context()
+	gg := s.settings.Get("group_admin_group")
+	adminOwned, approval := r.PostFormValue("admin_owned") != "", r.PostFormValue("delete_approval") != ""
+	if m.mg.DeleteApproval && !approval && !m.isGroupAdmin {
+		s.back(w, r, back, "Only members of "+gg+" can turn off deletion approval.", true)
+		return
+	}
+	if adminOwned == m.mg.AdminOwned && approval == m.mg.DeleteApproval {
+		s.back(w, r, back, "Nothing changed.", false)
+		return
+	}
+	// Handing an admin-owned group back to users: optionally name its new owner in the same step.
+	var newOwner *directory.User
+	if m.mg.AdminOwned && !adminOwned {
+		if name := strings.ToLower(strings.TrimSpace(r.PostFormValue("owner"))); name != "" {
+			u, err := m.dir.GetUser(ctx, name)
+			if err != nil {
+				s.back(w, r, back, "No account named "+name+".", true)
+				return
+			}
+			newOwner = u
+		}
+	}
+	if err := s.store.SetGroupFlags(ctx, m.mg.Name, adminOwned, approval); err != nil {
+		s.back(w, r, back, "Something went wrong. Try again.", true)
+		return
+	}
+	if newOwner != nil {
+		if err := s.store.AddOwner(ctx, m.mg.Name, newOwner.Username); err != nil {
+			s.back(w, r, back, "Saved, but the new owner could not be added. Try again.", true)
+			return
+		}
+	}
+	detail := "admin_owned=" + strconv.FormatBool(adminOwned) + " delete_approval=" + strconv.FormatBool(approval)
+	if newOwner != nil {
+		detail += " owner=" + newOwner.Username
+	}
+	s.audit(r, "group.settings", m.mg.Name, detail)
+	se := sessionFrom(r)
+	switch {
+	case adminOwned && !m.mg.AdminOwned:
+		s.notifier.Notify(ctx, "ownership_changed", s.emailsOf(ctx, m.dir, m.mg.Owners), notify.Data{"Group": m.mg.Name, "By": se.Username, "Owners": "the " + gg + " group"})
+		s.back(w, r, back, m.mg.Name+" now belongs to "+gg+".", false)
+	case newOwner != nil:
+		s.notifier.Notify(ctx, "ownership_changed", s.emailsOf(ctx, m.dir, []string{newOwner.Username}), notify.Data{"Group": m.mg.Name, "By": se.Username, "Owners": newOwner.Username})
+		s.back(w, r, back, m.mg.Name+" is user-owned again, owned by "+newOwner.Username+".", false)
+	default:
+		s.back(w, r, back, "Settings saved.", false)
+	}
+}
+
+// groupOwners adds, removes or transfers ownership (moderators; not on admin-owned groups).
 func (s *Server) groupOwners(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.loadManaged(w, r)
 	if !ok {
 		return
 	}
 	back := s.groupPath(m.mg.Name)
+	if !m.canControl() {
+		s.fail(w, r, http.StatusForbidden, s.cannotControlMsg(m))
+		return
+	}
+	if m.mg.AdminOwned {
+		s.back(w, r, back, "This group belongs to "+s.settings.Get("group_admin_group")+". Turn off admin-owned to give it user owners.", true)
+		return
+	}
 	user := strings.ToLower(strings.TrimSpace(r.PostFormValue("username")))
 	u, err := m.dir.GetUser(r.Context(), user)
 	if err != nil {
@@ -370,46 +512,157 @@ func (s *Server) groupOwners(w http.ResponseWriter, r *http.Request) {
 	s.back(w, r, back, "Owners updated.", false)
 }
 
+// deleteGroup deletes a group, or, when it needs approval, asks the group admins first.
 func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.loadManaged(w, r)
 	if !ok {
 		return
 	}
-	if r.PostFormValue("confirm") != m.mg.Name {
-		s.back(w, r, s.groupPath(m.mg.Name), "Type the group name to confirm deleting it.", true)
+	back := s.groupPath(m.mg.Name)
+	if !m.canControl() {
+		s.fail(w, r, http.StatusForbidden, s.cannotControlMsg(m))
 		return
 	}
+	if r.PostFormValue("confirm") != m.mg.Name {
+		s.back(w, r, back, "Type the group name to confirm deleting it.", true)
+		return
+	}
+	if !m.mg.DeleteApproval {
+		if msg, failed := s.removeGroup(r, m); failed {
+			s.back(w, r, back, msg, true)
+		} else {
+			s.audit(r, "group.deleted", m.mg.Name, "")
+			s.back(w, r, groupsHome(r), msg, false)
+		}
+		return
+	}
+	ctx := r.Context()
+	gg := s.settings.Get("group_admin_group")
+	if open, _ := s.store.ListDeleteRequests(ctx, m.mg.Name, store.StatusPending, 1); len(open) > 0 {
+		s.back(w, r, back, "A request to delete this group is already waiting for "+gg+".", true)
+		return
+	}
+	se := sessionFrom(r)
+	dr := &store.DeleteRequest{GroupName: m.mg.Name, Requester: se.Username, Reason: cleanText(r.PostFormValue("reason"), 1000), Status: store.StatusPending}
+	if err := s.store.CreateDeleteRequest(ctx, dr); err != nil {
+		s.back(w, r, back, "Something went wrong. Try again.", true)
+		return
+	}
+	s.audit(r, "group.delete_requested", m.mg.Name, dr.Reason)
+	s.notifier.Notify(ctx, "group_delete_request", s.groupAdminEmails(ctx, m.dir, se.Username), notify.Data{
+		"Group": m.mg.Name, "Requester": se.Username, "Reason": dr.Reason, "Approvers": gg, "Link": s.link(back, nil)})
+	s.back(w, r, back, "Deleting "+m.mg.Name+" needs approval: the request was sent to "+gg+".", false)
+}
+
+// removeGroup deletes the directory group and SAM's record. It returns the message to show and whether it failed.
+func (s *Server) removeGroup(r *http.Request, m *managedCtx) (string, bool) {
 	if m.group != nil {
 		if err := m.dir.DeleteGroup(r.Context(), m.mg.Name); err != nil {
-			s.back(w, r, s.groupPath(m.mg.Name), userFacingGroup(err), true)
-			return
+			return userFacingGroup(err), true
 		}
 	}
 	if err := s.store.RemoveManagedGroup(r.Context(), m.mg.Name); err != nil {
-		s.back(w, r, "/mod/groups", "Deleted from the directory, but SAM's record could not be removed.", true)
-		return
+		return "Deleted from the directory, but SAM's record could not be removed.", true
 	}
-	s.audit(r, "group.deleted", m.mg.Name, "")
-	s.back(w, r, "/mod/groups", "Group "+m.mg.Name+" deleted.", false)
+	return "Group " + m.mg.Name + " deleted.", false
 }
 
+// decideDelete approves or denies a pending delete request (group admins other than the requester), or cancels it
+// (the requester).
+func (s *Server) decideDelete(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.loadManaged(w, r)
+	if !ok {
+		return
+	}
+	back := s.groupPath(m.mg.Name)
+	ctx := r.Context()
+	se := sessionFrom(r)
+	gg := s.settings.Get("group_admin_group")
+	dr, err := s.store.GetDeleteRequest(ctx, r.PathValue("id"))
+	if err != nil || dr.GroupName != m.mg.Name || dr.Status != store.StatusPending {
+		s.back(w, r, back, "That request is no longer waiting.", true)
+		return
+	}
+	note := cleanText(r.PostFormValue("note"), 1000)
+	decision := r.PostFormValue("decision")
+	if decision == "cancel" {
+		if dr.Requester != se.Username {
+			s.fail(w, r, http.StatusForbidden, "Only the person who asked can cancel the request.")
+			return
+		}
+		if err := s.store.SetDeleteRequestStatus(ctx, dr.ID, store.StatusPending, store.StatusCancelled, se.Username, ""); err != nil {
+			s.back(w, r, back, "That request is no longer waiting.", true)
+			return
+		}
+		s.audit(r, "group.delete_cancelled", m.mg.Name, "")
+		s.back(w, r, back, "Request cancelled.", false)
+		return
+	}
+	if !m.isGroupAdmin {
+		s.fail(w, r, http.StatusForbidden, "Only members of "+gg+" can decide this.")
+		return
+	}
+	if dr.Requester == se.Username {
+		s.back(w, r, back, "Another member of "+gg+" must decide your own request.", true)
+		return
+	}
+	approve := decision == "approve"
+	status := store.StatusDenied
+	if approve {
+		status = store.StatusApproved
+	}
+	// Claim the request first so two admins can't both act on it.
+	if err := s.store.SetDeleteRequestStatus(ctx, dr.ID, store.StatusPending, status, se.Username, note); err != nil {
+		s.back(w, r, back, "That request is no longer waiting.", true)
+		return
+	}
+	dest, msg := back, "Request denied."
+	if approve {
+		var failed bool
+		if msg, failed = s.removeGroup(r, m); failed {
+			_ = s.store.SetDeleteRequestStatus(ctx, dr.ID, store.StatusApproved, store.StatusPending, "", "")
+			s.back(w, r, back, msg, true)
+			return
+		}
+		dest = "/groups"
+		s.audit(r, "group.deleted", m.mg.Name, "approved request from "+dr.Requester)
+	}
+	s.audit(r, "group.delete_"+status, m.mg.Name, dr.Requester+" "+note)
+	if u, err := m.dir.GetUser(ctx, dr.Requester); err == nil {
+		s.notifier.Notify(ctx, "group_delete_decided", []string{u.Email}, notify.Data{"Name": u.Name(), "Group": m.mg.Name, "By": se.Username, "Approved": approve, "Note": note})
+	}
+	s.back(w, r, dest, msg, false)
+}
+
+// releaseGroup stops managing a group. A group whose deletion needs approval can only be released by a group admin,
+// since releasing it would drop that protection.
 func (s *Server) releaseGroup(w http.ResponseWriter, r *http.Request) {
 	m, ok := s.loadManaged(w, r)
 	if !ok {
 		return
 	}
+	back := s.groupPath(m.mg.Name)
+	if !m.canControl() {
+		s.fail(w, r, http.StatusForbidden, s.cannotControlMsg(m))
+		return
+	}
+	if m.mg.DeleteApproval && !m.isGroupAdmin {
+		s.back(w, r, back, "Deleting this group needs approval, so only members of "+s.settings.Get("group_admin_group")+" can stop managing it.", true)
+		return
+	}
 	if err := s.store.RemoveManagedGroup(r.Context(), m.mg.Name); err != nil {
-		s.back(w, r, s.groupPath(m.mg.Name), "Something went wrong. Try again.", true)
+		s.back(w, r, back, "Something went wrong. Try again.", true)
 		return
 	}
 	s.audit(r, "group.released", m.mg.Name, "no longer managed (directory group kept)")
-	s.back(w, r, "/mod/groups", m.mg.Name+" is no longer managed here. The directory group was kept.", false)
+	s.back(w, r, groupsHome(r), m.mg.Name+" is no longer managed here. The directory group was kept.", false)
 }
 
 // ---- group requests ----
 
 func (s *Server) groupRequestForm(w http.ResponseWriter, r *http.Request) {
 	p := s.page(w, r, "Request a group", "groups")
+	p.Data["GroupAdminGroup"] = s.settings.Get("group_admin_group")
 	p.Form = url.Values{}
 	s.render(w, r, http.StatusOK, "group_request", p)
 }
@@ -417,17 +670,20 @@ func (s *Server) groupRequestForm(w http.ResponseWriter, r *http.Request) {
 func (s *Server) groupRequest(w http.ResponseWriter, r *http.Request) {
 	se := sessionFrom(r)
 	p := s.page(w, r, "Request a group", "groups")
+	p.Data["GroupAdminGroup"] = s.settings.Get("group_admin_group")
 	p.Form = r.PostForm
 	again := func(msg string) {
 		p.Error = msg
 		s.render(w, r, http.StatusUnprocessableEntity, "group_request", p)
 	}
 	req := &store.GroupRequest{
-		Name:          strings.ToLower(strings.TrimSpace(r.PostFormValue("name"))),
-		Description:   clean(r.PostFormValue("description"), 256),
-		Justification: cleanText(r.PostFormValue("justification"), 2000),
-		Requester:     se.Username,
-		Status:        store.StatusPending,
+		Name:           strings.ToLower(strings.TrimSpace(r.PostFormValue("name"))),
+		Description:    clean(r.PostFormValue("description"), 256),
+		Justification:  cleanText(r.PostFormValue("justification"), 2000),
+		Requester:      se.Username,
+		Status:         store.StatusPending,
+		AdminOwned:     r.PostFormValue("admin_owned") != "",
+		DeleteApproval: r.PostFormValue("delete_approval") != "",
 	}
 	re, err := regexp.Compile(s.settings.Get("group_name_pattern"))
 	if err != nil || !re.MatchString(req.Name) {

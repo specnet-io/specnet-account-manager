@@ -1,0 +1,7 @@
+Subject: Deleting {{.Group}} was {{if .Approved}}approved{{else}}denied{{end}}
+
+Hello {{.Name}},
+
+{{.By}} {{if .Approved}}approved{{else}}denied{{end}} your request to delete the group "{{.Group}}".{{if .Approved}} The group has been deleted.{{end}}{{if .Note}}
+
+Note: {{.Note}}{{end}}

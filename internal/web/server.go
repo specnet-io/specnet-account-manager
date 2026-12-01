@@ -162,9 +162,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /groups/{name}/members", user(s.groupMembers))
 	mux.Handle("POST /groups/{name}/join-requests/{id}", user(s.decideJoin))
 	mux.Handle("POST /groups/{name}/description", user(s.groupDescription))
-	mux.Handle("POST /groups/{name}/owners", s.require(roleModerator, s.groupOwners))
-	mux.Handle("POST /groups/{name}/delete", s.require(roleModerator, s.deleteGroup))
-	mux.Handle("POST /groups/{name}/release", s.require(roleModerator, s.releaseGroup))
+	mux.Handle("POST /groups/{name}/settings", user(s.groupSettings))
+	// Owners, delete and release: moderators, or group admins for admin-owned groups (checked in the handlers).
+	mux.Handle("POST /groups/{name}/owners", user(s.groupOwners))
+	mux.Handle("POST /groups/{name}/delete", user(s.deleteGroup))
+	mux.Handle("POST /groups/{name}/delete-requests/{id}", user(s.decideDelete))
+	mux.Handle("POST /groups/{name}/release", user(s.releaseGroup))
 
 	// moderators
 	mod := func(h http.HandlerFunc) http.Handler { return s.require(roleModerator, h) }

@@ -34,7 +34,7 @@ Effective value, in order of precedence: `SAM_<NAME>` env (locked in the UI) > v
 
 General: `site_name`, `support_email`, `account_requests_enabled`, `username_pattern`, `group_name_pattern`, `password_min_length`, `session_hours`, `audit_retention_days`.
 Home page: `home_motd_enabled`, `home_motd_group`, `home_links`, `home_certs_enabled`.
-Roles: `moderator_group`, `admin_group`.
+Roles: `moderator_group`, `admin_group`, `group_admin_group` (default `idm-admins`; see §Group ownership).
 OIDC: `oidc_issuer`, `oidc_client_id`, `oidc_client_secret`, `oidc_scopes`, `oidc_username_claim`, `oidc_match_attribute` (`username`|`email`), `oidc_strip_domain`.
 LDAP: `ldap_profile` (`freeipa`|`openldap`), `ldap_url`, `ldap_starttls`, `ldap_ca_cert`, `ldap_insecure_skip_verify`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_base_dn`, `ldap_user_base`, `ldap_group_base`, `ldap_fas_groups`, `ldap_kerberos_realm`, `ldap_ssh_key_attribute`, `ldap_id_min`, `ldap_home_prefix`, `ldap_login_shell`, `ldap_timeout_seconds`.
 Notifications: `notify_provider` (`mailjet`|`smtp`|`log`|`none`), `mail_from_address`, `mail_from_name`, `mailjet_api_key`, `mailjet_api_secret`, `mailjet_api_url`, `smtp_host`, `smtp_port`, `smtp_security` (`starttls`|`tls`|`none`), `smtp_username`, `smtp_password`.
@@ -46,10 +46,31 @@ One interface (`directory.Directory`) and one LDAP implementation with two schem
 
 - Users: `posixAccount` entries under the user base, looked up by `uid` (or `mail`).
 - Groups: `groupOfNames` with DN-valued `member`. Only direct members are shown and changed. Nested groups are left alone.
-- Roles: a user is a moderator or admin if they are a **direct** member of the configured group. Roles are re-read from LDAP every 5 minutes during a session, and a user who is removed or disabled in LDAP is signed out at that point.
-- **Managed groups**: SAM only touches groups registered in its `managed_groups` table, either created through an approved request or adopted by a moderator. Owners are stored in SAM, not in LDAP, so ownership works the same on any directory. The moderator group, the admin group and the message-of-the-day group can never be managed: the first two keep role assignment out of reach of moderators and group owners, the last keeps the MOTD in the directory admins' hands.
+- Roles: a user is a moderator, admin or group admin if they are a **direct** member of the configured group. Roles are re-read from LDAP every 5 minutes during a session, and a user who is removed or disabled in LDAP is signed out at that point.
+- **Managed groups**: SAM only touches groups registered in its `managed_groups` table, either created through an approved request or adopted by a moderator. Owners are stored in SAM, not in LDAP, so ownership works the same on any directory. The moderator group, the admin group, the group admin group and the message-of-the-day group can never be managed: the first two keep role assignment out of reach of moderators and group owners, the last keeps the MOTD in the directory admins' hands.
 - **FAS groups only** (`ldap_fas_groups`, FreeIPA with the freeipa-fas plugin): SAM manages only groups with the `fasGroup` object class. Moderators' group search lists only FAS groups, adopting a non-FAS group is refused, and groups created from requests get `fasGroup`. The directory decides on every request: if `fasGroup` is removed from a managed group, it disappears from SAM's lists and its pages return 404, but stays registered, so adding `fasGroup` back restores it with its owners. This replaced the `protected_groups` list (removed): to keep SAM away from a group, leave it, or make it, a non-FAS group. freeipa-fas's `--fasgroup` flag only adds the class; to remove it, clear any `fas*` attributes and then run `ipa group-mod <group> --delattr=objectclass=fasgroup`. Ignored on the OpenLDAP profile.
 - OpenLDAP profile: new users get `inetOrgPerson`+`posixAccount`, with `uidNumber` = `gidNumber` = highest number in use ≥ `ldap_id_min`, plus one. No per-user group is created. New groups are plain `groupOfNames`, so they need at least one member; the requester is the first one. SSH keys use `sshPublicKey` from the openssh-lpk schema, and SAM adds `ldapPublicKey` to the user when needed.
+
+## Group ownership
+
+Every managed group is either **user-owned** or **admin-owned**, and either kind can also be marked **deletion needs approval** (user request, 2026-12-01). The groups tab colours each membership: red = native (a directory group SAM doesn't manage), green = user-owned, blue = admin-owned, and a `*` after the name = deletion needs approval. A legend under the list explains the colours.
+
+| | User-owned | Admin-owned |
+|---|---|---|
+| Owner | One or more users (SAM's `group_owners`) | The group admin group (`group_admin_group`, default `idm-admins`); user owners are dropped |
+| Members, join requests, description, ownership options | Owners and moderators | Group admins only |
+| Owners, stop managing, delete | Moderators | Group admins only |
+| Join requests emailed to | Owners (moderators if none) | Group admins |
+
+- **Setting the options:** both checkboxes are on the request form (applied when a moderator approves), on the moderators' adopt form, and on the group page's *Ownership* card.
+  - Anyone who manages the group can turn either option on. Ticking admin-owned gives the group away: its owners lose control and are emailed.
+  - Only group admins can turn options off. That covers deletion approval, so the protection can't be removed by the people it guards against. Turning admin-owned off can name a new owner in the same step, or leave the group with none, in which case moderators decide.
+- **Deletion approval:** deleting such a group (by a moderator, or a group admin for admin-owned groups) doesn't delete it. Instead it creates a request, stored in `delete_requests` with an optional reason, and emails the other group admins.
+  - A group admin who didn't make the request approves it, which deletes the group, or denies it.
+  - The requester can cancel the request and is emailed the decision.
+  - Group admins see waiting requests at the top of their groups tab and on the group page.
+  - One request per group at a time. Stopping management of the group, which would drop the protection, is also limited to group admins.
+- **Where it's stored:** like owners, all of this lives in SAM's database, not in LDAP. FreeIPA's own `membermanager` isn't used. Group admins are found the same way as moderators: **direct** members of `group_admin_group`, re-read every 5 minutes. The group admin group is reserved: SAM never manages it.
 
 ## FreeIPA
 
@@ -112,7 +133,7 @@ Server-rendered `html/template` pages and one stylesheet, with no JavaScript. Th
 
 - **Message of the day** (`home_motd_enabled`): the `description` of the directory group `home_motd_group` (default `sam-motd`), read on every page view, so a change shows at once. On FreeIPA: `ipa group-add sam-motd --nonposix --desc="..."` once, then `ipa group-mod sam-motd --desc="..."` or the IPA web UI (Groups → sam-motd). Plain text; line breaks are kept. A group description was picked because IPA has no free-text setting of its own, every IPA admin can already edit one, and who else may is ordinary IPA delegation. Empty shows nothing; a missing group is pointed out to SAM admins only. SAM never manages the group.
 - **Links** (`home_links`): one per line, `label | https://url | optional description`. Only http(s) URLs are accepted.
-- **CA certificates** (`home_certs_enabled`): on FreeIPA, every CA in `cn=certificates,cn=ipa,cn=etc,<base>` (what `ipa-cacert-manage install` adds: the IPA CA, an external root and its intermediates), skipping ones marked distrusted, read live. On OpenLDAP, or if that store is empty, the certificates in `ldap_ca_cert`. A self-signed certificate is shown as *root*, any other as *intermediate*. Each downloads as PEM from `/certs/<first 16 hex of SHA-256>.crt`, all of them from `/certs/ca-bundle.pem`; signed-in users only.
+- **CA certificates** (`home_certs_enabled`): on FreeIPA, every CA in `cn=certificates,cn=ipa,cn=etc,<base>` (what `ipa-cacert-manage install` adds: the IPA CA, an external root and its intermediates), skipping ones marked distrusted, read live. On OpenLDAP, or if that store is empty, the certificates in `ldap_ca_cert`. A self-signed certificate is shown as *root*, any other as *intermediate*, and the table lists each one's issuer DN (the full DN, since FreeIPA's CA is just `CN=Certificate Authority` plus `O=<REALM>`). Roots are marked self-signed. Each downloads as PEM from `/certs/<first 16 hex of SHA-256>.crt`, all of them from `/certs/ca-bundle.pem`; signed-in users only.
 
 ## Theme
 

@@ -219,6 +219,31 @@ var migrations = []string{
 		sent_at BIGINT NOT NULL
 	)`,
 	`CREATE INDEX outbox_due ON outbox (status, next_attempt)`,
+	// Group ownership options: admin-owned groups belong to the group admin group; delete_approval makes
+	// deletion wait for a group admin. See DETAILS.md §Group ownership.
+	`ALTER TABLE managed_groups ADD COLUMN admin_owned INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE managed_groups ADD COLUMN delete_approval INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE group_requests ADD COLUMN admin_owned INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE group_requests ADD COLUMN delete_approval INTEGER NOT NULL DEFAULT 0`,
+	`CREATE TABLE delete_requests (
+		id TEXT PRIMARY KEY,
+		group_name TEXT NOT NULL,
+		requester TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		status TEXT NOT NULL,
+		created_at BIGINT NOT NULL,
+		updated_at BIGINT NOT NULL,
+		decided_by TEXT NOT NULL,
+		decision_note TEXT NOT NULL
+	)`,
+	`CREATE INDEX delete_requests_status ON delete_requests (status)`,
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -557,17 +582,21 @@ type GroupRequest struct {
 	UpdatedAt     time.Time
 	DecidedBy     string
 	DecisionNote  string
+	// Asked for by the requester; applied when the group is created.
+	AdminOwned     bool
+	DeleteApproval bool
 }
 
-const groupReqCols = `id, name, description, justification, requester, status, created_at, updated_at, decided_by, decision_note`
+const groupReqCols = `id, name, description, justification, requester, status, created_at, updated_at, decided_by, decision_note, admin_owned, delete_approval`
 
 func scanGroupReq(sc interface{ Scan(...any) error }) (*GroupRequest, error) {
 	r := &GroupRequest{}
-	var c, u int64
-	if err := sc.Scan(&r.ID, &r.Name, &r.Description, &r.Justification, &r.Requester, &r.Status, &c, &u, &r.DecidedBy, &r.DecisionNote); err != nil {
+	var c, u, ao, da int64
+	if err := sc.Scan(&r.ID, &r.Name, &r.Description, &r.Justification, &r.Requester, &r.Status, &c, &u, &r.DecidedBy, &r.DecisionNote, &ao, &da); err != nil {
 		return nil, notFound(err)
 	}
 	r.CreatedAt, r.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
+	r.AdminOwned, r.DeleteApproval = ao != 0, da != 0
 	return r, nil
 }
 
@@ -578,8 +607,8 @@ func (s *Store) CreateGroupRequest(ctx context.Context, r *GroupRequest) error {
 	}
 	now := s.unix()
 	r.CreatedAt, r.UpdatedAt = time.Unix(now, 0), time.Unix(now, 0)
-	_, err := s.exec(ctx, `INSERT INTO group_requests (`+groupReqCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Name, r.Description, r.Justification, r.Requester, r.Status, now, now, r.DecidedBy, r.DecisionNote)
+	_, err := s.exec(ctx, `INSERT INTO group_requests (`+groupReqCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Name, r.Description, r.Justification, r.Requester, r.Status, now, now, r.DecidedBy, r.DecisionNote, b2i(r.AdminOwned), b2i(r.DeleteApproval))
 	return err
 }
 
@@ -734,7 +763,47 @@ type ManagedGroup struct {
 	Name      string
 	CreatedAt time.Time
 	CreatedBy string
-	Owners    []string
+	Owners    []string // users; empty while AdminOwned
+	// AdminOwned groups belong to the group admin group (setting group_admin_group): only its members manage them.
+	AdminOwned bool
+	// DeleteApproval makes deleting the group wait for a group admin's approval.
+	DeleteApproval bool
+}
+
+const managedCols = `name, created_at, created_by, admin_owned, delete_approval`
+
+func scanManaged(sc interface{ Scan(...any) error }) (*ManagedGroup, error) {
+	g := &ManagedGroup{}
+	var c, ao, da int64
+	if err := sc.Scan(&g.Name, &c, &g.CreatedBy, &ao, &da); err != nil {
+		return nil, notFound(err)
+	}
+	g.CreatedAt, g.AdminOwned, g.DeleteApproval = time.Unix(c, 0), ao != 0, da != 0
+	return g, nil
+}
+
+// SetGroupFlags sets a managed group's ownership options. Making it admin-owned drops its user owners.
+func (s *Store) SetGroupFlags(ctx context.Context, name string, adminOwned, deleteApproval bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, s.q(`UPDATE managed_groups SET admin_owned = ?, delete_approval = ? WHERE name = ?`), b2i(adminOwned), b2i(deleteApproval), name)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		tx.Rollback()
+		return ErrNotFound
+	}
+	if adminOwned {
+		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM group_owners WHERE group_name = ?`), name); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // AddManagedGroup registers a group (and its first owner, if given).
@@ -754,6 +823,7 @@ func (s *Store) RemoveManagedGroup(ctx context.Context, name string) error {
 	for _, q := range []string{
 		`DELETE FROM group_owners WHERE group_name = ?`,
 		`UPDATE join_requests SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
+		`UPDATE delete_requests SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
 		`DELETE FROM managed_groups WHERE name = ?`,
 	} {
 		if _, err := s.exec(ctx, q, name); err != nil {
@@ -765,12 +835,10 @@ func (s *Store) RemoveManagedGroup(ctx context.Context, name string) error {
 
 // GetManagedGroup loads a managed group with its owners.
 func (s *Store) GetManagedGroup(ctx context.Context, name string) (*ManagedGroup, error) {
-	g := &ManagedGroup{}
-	var c int64
-	if err := s.queryRow(ctx, `SELECT name, created_at, created_by FROM managed_groups WHERE name = ?`, name).Scan(&g.Name, &c, &g.CreatedBy); err != nil {
-		return nil, notFound(err)
+	g, err := scanManaged(s.queryRow(ctx, `SELECT `+managedCols+` FROM managed_groups WHERE name = ?`, name))
+	if err != nil {
+		return nil, err
 	}
-	g.CreatedAt = time.Unix(c, 0)
 	owners, err := s.Owners(ctx, name)
 	g.Owners = owners
 	return g, err
@@ -778,19 +846,17 @@ func (s *Store) GetManagedGroup(ctx context.Context, name string) (*ManagedGroup
 
 // ListManagedGroups returns every managed group with owners, sorted by name.
 func (s *Store) ListManagedGroups(ctx context.Context) ([]*ManagedGroup, error) {
-	rows, err := s.query(ctx, `SELECT name, created_at, created_by FROM managed_groups ORDER BY name`)
+	rows, err := s.query(ctx, `SELECT `+managedCols+` FROM managed_groups ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	var out []*ManagedGroup
 	for rows.Next() {
-		g := &ManagedGroup{}
-		var c int64
-		if err := rows.Scan(&g.Name, &c, &g.CreatedBy); err != nil {
+		g, err := scanManaged(rows)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		g.CreatedAt = time.Unix(c, 0)
 		out = append(out, g)
 	}
 	rows.Close()
@@ -894,6 +960,93 @@ func (s *Store) TransferOwnership(ctx context.Context, group, newOwner string) e
 		return err
 	}
 	return tx.Commit()
+}
+
+// ---- delete requests ----
+
+// DeleteRequest asks a group admin to approve deleting a group that has DeleteApproval set.
+type DeleteRequest struct {
+	ID           string
+	GroupName    string
+	Requester    string
+	Reason       string
+	Status       string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	DecidedBy    string
+	DecisionNote string
+}
+
+const deleteReqCols = `id, group_name, requester, reason, status, created_at, updated_at, decided_by, decision_note`
+
+func scanDeleteReq(sc interface{ Scan(...any) error }) (*DeleteRequest, error) {
+	r := &DeleteRequest{}
+	var c, u int64
+	if err := sc.Scan(&r.ID, &r.GroupName, &r.Requester, &r.Reason, &r.Status, &c, &u, &r.DecidedBy, &r.DecisionNote); err != nil {
+		return nil, notFound(err)
+	}
+	r.CreatedAt, r.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
+	return r, nil
+}
+
+// CreateDeleteRequest stores a new pending delete request.
+func (s *Store) CreateDeleteRequest(ctx context.Context, r *DeleteRequest) error {
+	if r.ID == "" {
+		r.ID = NewID()
+	}
+	now := s.unix()
+	r.CreatedAt, r.UpdatedAt = time.Unix(now, 0), time.Unix(now, 0)
+	_, err := s.exec(ctx, `INSERT INTO delete_requests (`+deleteReqCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.GroupName, r.Requester, r.Reason, r.Status, now, now, r.DecidedBy, r.DecisionNote)
+	return err
+}
+
+// GetDeleteRequest loads one delete request.
+func (s *Store) GetDeleteRequest(ctx context.Context, id string) (*DeleteRequest, error) {
+	return scanDeleteReq(s.queryRow(ctx, `SELECT `+deleteReqCols+` FROM delete_requests WHERE id = ?`, id))
+}
+
+// ListDeleteRequests lists delete requests filtered by group and/or status ("" = any), newest first.
+func (s *Store) ListDeleteRequests(ctx context.Context, group, status string, limit int) ([]*DeleteRequest, error) {
+	query := `SELECT ` + deleteReqCols + ` FROM delete_requests WHERE 1=1`
+	var args []any
+	if group != "" {
+		query += ` AND group_name = ?`
+		args = append(args, group)
+	}
+	if status != "" {
+		query += ` AND status = ?`
+		args = append(args, status)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*DeleteRequest
+	for rows.Next() {
+		r, err := scanDeleteReq(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SetDeleteRequestStatus moves a delete request from one status to another (compare-and-set).
+func (s *Store) SetDeleteRequestStatus(ctx context.Context, id, from, to, by, note string) error {
+	res, err := s.exec(ctx, `UPDATE delete_requests SET status = ?, updated_at = ?, decided_by = ?, decision_note = ? WHERE id = ? AND status = ?`,
+		to, s.unix(), by, note, id, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ---- audit ----

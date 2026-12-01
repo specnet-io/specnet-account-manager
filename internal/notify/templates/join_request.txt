@@ -1,6 +1,6 @@
 Subject: {{.Requester}} wants to join {{.Group}}
 
-{{.Requester}} asked to join the group "{{.Group}}", which you own.{{if .Note}}
+{{.Requester}} asked to join the group "{{.Group}}", which {{if .AdminOwned}}the {{.OwnerGroup}} group owns{{else}}you own{{end}}.{{if .Note}}
 
 Their note:
 {{.Note}}{{end}}

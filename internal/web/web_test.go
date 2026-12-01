@@ -747,8 +747,12 @@ func TestHomePage(t *testing.T) {
 	if i, j := strings.Index(body, "Wiki"), strings.Index(body, "Specnet Root CA"); i > j || strings.Index(body, "Maintenance") > i {
 		t.Fatal("sections out of order: motd, links, certificates")
 	}
-	if strings.Count(body, "Specnet Root CA") != 1 {
+	if strings.Count(body, `.crt">Specnet Root CA<`) != 1 {
 		t.Fatal("duplicate CA listed")
+	}
+	// Issuer column: the intermediate names the root; the root is its own, self-signed issuer.
+	if strings.Count(body, "CN=Specnet Root CA") != 2 || !strings.Contains(body, "(self-signed)") {
+		t.Fatalf("issuers not shown: %s", excerpt(body))
 	}
 	id := regexp.MustCompile(`/certs/([0-9a-f]{16})\.crt`).FindStringSubmatch(body)
 	if id == nil {

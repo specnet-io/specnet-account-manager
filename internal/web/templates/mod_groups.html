@@ -3,7 +3,7 @@
 <section class="card">
   <h1>Managed groups</h1>
   <div class="scroll"><table><thead><tr><th>Group</th><th>Owners</th><th>Added</th></tr></thead><tbody>
-  {{range .Data.Managed}}<tr><td><a href="/groups/{{.Name}}">{{.Name}}</a></td><td>{{join .Owners ", "}}</td><td class="small">{{when .CreatedAt}} by {{.CreatedBy}}</td></tr>
+  {{range .Data.Managed}}<tr><td><a class="{{if .AdminOwned}}g-admin{{else}}g-user{{end}}" href="/groups/{{.Name}}">{{.Name}}</a>{{if .DeleteApproval}} <span class="tag protected">approval</span>{{end}}</td><td>{{if .AdminOwned}}<span class="g-admin">{{$.Data.GroupAdminGroup}}</span>{{else}}{{join .Owners ", "}}{{end}}</td><td class="small">{{when .CreatedAt}} by {{.CreatedBy}}</td></tr>
   {{else}}<tr><td class="muted">None yet.</td></tr>{{end}}
   </tbody></table></div>
 </section>
@@ -14,7 +14,10 @@
   <table><tbody>
   {{range .Data.Found}}<tr><td><strong>{{.Name}}</strong><br><span class="muted small">{{.Description}}</span></td><td class="right">
     {{if .Managed}}<span class="muted small">managed or not manageable</span>{{else}}
-    <form method="post" action="/mod/groups/adopt" class="row-form">{{template "csrf" $.CSRF}}<input type="hidden" name="name" value="{{.Name}}"><input name="owner" placeholder="owner username (optional)" autocapitalize="none"><button>Manage</button></form>{{end}}
+    <form method="post" action="/mod/groups/adopt" class="row-form">{{template "csrf" $.CSRF}}<input type="hidden" name="name" value="{{.Name}}"><input name="owner" placeholder="owner username (optional)" autocapitalize="none">
+      <label class="check small"><input type="checkbox" name="admin_owned" value="on"> admin-owned ({{$.Data.GroupAdminGroup}})</label>
+      <label class="check small"><input type="checkbox" name="delete_approval" value="on"> deletion needs approval</label>
+      <button>Manage</button></form>{{end}}
   </td></tr>
   {{else}}<tr><td class="muted">No matches.</td></tr>{{end}}
   </tbody></table>

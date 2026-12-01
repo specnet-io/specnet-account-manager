@@ -2,5 +2,5 @@ Subject: Your group "{{.Group}}" was created
 
 Hello {{.Name}},
 
-Your request was approved: the group "{{.Group}}" now exists and you are its owner.
-Manage it at {{.Link}}
+Your request was approved: the group "{{.Group}}" now exists{{if .AdminOwned}}. As you asked, it belongs to the {{.OwnerGroup}} group, whose members manage it.{{else}} and you are its owner.{{end}}{{if .DeleteApproval}} Deleting it needs approval from {{.OwnerGroup}}.{{end}}
+See it at {{.Link}}

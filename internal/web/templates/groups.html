@@ -3,9 +3,21 @@
   <div class="head-row"><h1>Groups</h1><a class="button" href="/groups/new">Request a new group</a></div>
   <h2>Your memberships</h2>
   {{if .Data.MemberOf}}
-  <ul class="chips">{{range .Data.MemberOf}}<li>{{if .Managed}}<a href="/groups/{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{end}}</ul>
+  <ul class="chips">{{range .Data.MemberOf}}<li class="g-{{.Kind}}{{if .DeleteApproval}} g-protected{{end}}">{{if .Managed}}<a href="/groups/{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{end}}</ul>
+  {{template "group_legend" .Data.GroupAdminGroup}}
   {{else}}<p class="muted">You are not in any groups.</p>{{end}}
 </section>
+{{with .Data.DeleteRequests}}
+<section class="card mod">
+  <h2>Deletions waiting for approval</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Group</th><th>Asked by</th><th>Reason</th><th>When</th></tr></thead>
+    <tbody>
+    {{range .}}<tr><td><a href="/groups/{{.GroupName}}">{{.GroupName}}</a></td><td>{{.Requester}}</td><td class="small">{{.Reason}}</td><td class="small">{{when .CreatedAt}}</td></tr>{{end}}
+    </tbody>
+  </table></div>
+</section>
+{{end}}
 <section class="card">
   <h2>Managed groups</h2>
   {{if .Data.Browse}}
@@ -13,7 +25,8 @@
     <thead><tr><th>Group</th><th>Owners</th><th>You</th></tr></thead>
     <tbody>
     {{range .Data.Browse}}
-      <tr><td><a href="/groups/{{.Name}}">{{.Name}}</a></td><td>{{join .Owners ", "}}</td>
+      <tr><td><a class="g-{{.Kind}}" href="/groups/{{.Name}}">{{.Name}}</a>{{if .DeleteApproval}} <span class="tag protected" title="Deleting it needs approval">approval</span>{{end}}</td>
+      <td>{{if .AdminOwned}}<span class="g-admin">{{$.Data.GroupAdminGroup}}</span>{{else}}{{join .Owners ", "}}{{end}}</td>
       <td>{{if .Owner}}<span class="tag">owner</span> {{end}}{{if .Member}}<span class="tag">member</span>{{else if .Pending}}<span class="tag pending">requested</span>{{end}}</td></tr>
     {{end}}
     </tbody>
@@ -32,4 +45,13 @@
   </table></div>
 </section>
 {{end}}
+{{end}}
+
+{{define "group_legend"}}
+<ul class="legend small">
+  <li><span class="swatch g-native"></span>native: directory only, not managed here</li>
+  <li><span class="swatch g-user"></span>user-owned: managed by its owners</li>
+  <li><span class="swatch g-admin"></span>admin-owned: managed only by {{.}}</li>
+  <li><span class="g-mark">*</span> deleting it needs approval from {{.}}</li>
+</ul>
 {{end}}
