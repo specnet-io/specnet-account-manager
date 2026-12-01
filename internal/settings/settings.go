@@ -68,6 +68,7 @@ var Defs = []Def{
 
 	{Key: "moderator_group", Section: "Roles", Label: "Moderator group", Help: "Directory group whose members approve accounts and manage groups.", Kind: Text, Default: "sam-moderators"},
 	{Key: "admin_group", Section: "Roles", Label: "Administrator group", Help: "Directory group whose members manage these settings.", Kind: Text, Default: "sam-admins"},
+	{Key: "group_admin_group", Section: "Roles", Label: "Group admin group", Help: "Directory group that owns admin-owned groups: only its members manage those, and they approve deleting groups marked as needing approval. SAM never manages this group.", Kind: Text, Default: "idm-admins"},
 
 	{Key: "oidc_issuer", Section: "Sign-in (OIDC)", Label: "Issuer URL", Help: "e.g. https://sso.example.com/realms/main", Kind: Text},
 	{Key: "oidc_client_id", Section: "Sign-in (OIDC)", Label: "Client ID", Kind: Text},

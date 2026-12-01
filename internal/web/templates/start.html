@@ -19,11 +19,12 @@
   {{if .Data.Certs}}
   <p class="muted small">Install these to trust services signed by the platform CA. PEM format.</p>
   <div class="scroll"><table>
-    <thead><tr><th>Certificate</th><th>Type</th><th>Expires</th><th>SHA-256</th></tr></thead>
+    <thead><tr><th>Certificate</th><th>Type</th><th>Issued by</th><th>Expires</th><th>SHA-256</th></tr></thead>
     <tbody>
     {{range .Data.Certs}}
       <tr><td><a href="/certs/{{.ID}}.crt" download="{{.File}}">{{.Name}}</a></td>
       <td><span class="tag">{{if .Root}}root{{else}}intermediate{{end}}</span></td>
+      <td class="small">{{.Issuer}}{{if .Root}} <span class="muted">(self-signed)</span>{{end}}</td>
       <td>{{when .NotAfter}}</td><td class="mono small">{{.Fingerprint}}</td></tr>
     {{end}}
     </tbody>

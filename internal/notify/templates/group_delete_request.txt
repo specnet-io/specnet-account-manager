@@ -1,0 +1,8 @@
+Subject: Approve deleting {{.Group}}?
+
+{{.Requester}} asked to delete the group "{{.Group}}". Deleting it needs approval from a member of {{.Approvers}}, and the request can't be approved by the person who made it.{{if .Reason}}
+
+Their reason:
+{{.Reason}}{{end}}
+
+Approve or deny it here: {{.Link}}

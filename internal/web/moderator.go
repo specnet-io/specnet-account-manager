@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -135,13 +136,18 @@ func (s *Server) decideGroupRequest(w http.ResponseWriter, r *http.Request) {
 		s.back(w, r, "/mod/group-requests", "The group could not be created: "+userFacing(err), true)
 		return
 	}
-	if err := s.store.AddManagedGroup(ctx, req.Name, se.Username, req.Requester); err != nil {
+	owner, ownerName := req.Requester, req.Requester
+	if req.AdminOwned {
+		owner, ownerName = "", s.settings.Get("group_admin_group")
+	}
+	if err := s.registerGroup(ctx, req.Name, se.Username, owner, req.AdminOwned, req.DeleteApproval); err != nil {
 		s.back(w, r, "/mod/group-requests", "The group was created but could not be registered here. Adopt it from Groups.", true)
 		return
 	}
-	s.audit(r, "group_request.approved", req.Name, "owner: "+req.Requester)
-	s.notifier.Notify(ctx, "group_request_approved", []string{requester.Email}, notify.Data{"Name": requester.Name(), "Group": req.Name, "Link": s.link(s.groupPath(req.Name), nil)})
-	s.back(w, r, "/mod/group-requests", "Group "+req.Name+" created, owned by "+req.Requester+".", false)
+	s.audit(r, "group_request.approved", req.Name, "owner: "+ownerName+flagDetail(req.AdminOwned, req.DeleteApproval))
+	s.notifier.Notify(ctx, "group_request_approved", []string{requester.Email}, notify.Data{"Name": requester.Name(), "Group": req.Name, "Link": s.link(s.groupPath(req.Name), nil),
+		"AdminOwned": req.AdminOwned, "OwnerGroup": s.settings.Get("group_admin_group"), "DeleteApproval": req.DeleteApproval})
+	s.back(w, r, "/mod/group-requests", "Group "+req.Name+" created, owned by "+ownerName+".", false)
 }
 
 func (s *Server) modGroups(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +158,7 @@ func (s *Server) modGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.page(w, r, "Managed groups", "mod")
 	p.Data["Managed"] = managed
+	p.Data["GroupAdminGroup"] = s.settings.Get("group_admin_group")
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	p.Data["Query"] = q
 	if q != "" {
@@ -197,12 +204,38 @@ func (s *Server) adoptGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.AddManagedGroup(r.Context(), g.Name, sessionFrom(r).Username, owner); err != nil {
+	adminOwned, approval := r.PostFormValue("admin_owned") != "", r.PostFormValue("delete_approval") != ""
+	if adminOwned {
+		owner = "" // the group admin group owns it
+	}
+	if err := s.registerGroup(r.Context(), g.Name, sessionFrom(r).Username, owner, adminOwned, approval); err != nil {
 		s.back(w, r, "/mod/groups", "Something went wrong. Try again.", true)
 		return
 	}
-	s.audit(r, "group.adopted", g.Name, "owner: "+owner)
+	s.audit(r, "group.adopted", g.Name, "owner: "+owner+flagDetail(adminOwned, approval))
 	s.back(w, r, s.groupPath(g.Name), g.Name+" is now managed here.", false)
+}
+
+// registerGroup records a newly managed group, its first owner (if any) and its ownership options.
+func (s *Server) registerGroup(ctx context.Context, name, by, owner string, adminOwned, approval bool) error {
+	if err := s.store.AddManagedGroup(ctx, name, by, owner); err != nil {
+		return err
+	}
+	if adminOwned || approval {
+		return s.store.SetGroupFlags(ctx, name, adminOwned, approval)
+	}
+	return nil
+}
+
+func flagDetail(adminOwned, approval bool) string {
+	var out string
+	if adminOwned {
+		out += " admin-owned"
+	}
+	if approval {
+		out += " delete-needs-approval"
+	}
+	return out
 }
 
 func (s *Server) modUsers(w http.ResponseWriter, r *http.Request) {

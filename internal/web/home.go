@@ -23,6 +23,7 @@ import (
 type certView struct {
 	ID          string // first 16 hex chars of the SHA-256 fingerprint; the download path
 	Name        string
+	Issuer      string // issuer DN; for a root it is its own subject
 	Root        bool
 	NotAfter    time.Time
 	Fingerprint string // SHA-256, colon separated
@@ -104,7 +105,7 @@ func (s *Server) caCerts(ctx context.Context, dir directory.Directory, dirErr er
 			b.WriteString(fp[i : i+2])
 		}
 		out = append(out, certView{
-			ID: id, Name: name, NotAfter: c.NotAfter, Fingerprint: b.String(), der: der,
+			ID: id, Name: name, Issuer: c.Issuer.String(), NotAfter: c.NotAfter, Fingerprint: b.String(), der: der,
 			Root: bytes.Equal(c.RawSubject, c.RawIssuer) && c.CheckSignatureFrom(c) == nil,
 			File: fileSafe(name) + ".crt",
 		})

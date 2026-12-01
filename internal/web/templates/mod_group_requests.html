@@ -4,7 +4,8 @@
   <h1>Pending group requests</h1>
   {{range .Data.Pending}}
   <div class="request">
-    <div><strong>{{.Name}}</strong> · requested by {{.Requester}} <span class="muted small">{{when .CreatedAt}}</span></div>
+    <div><strong>{{.Name}}</strong> · requested by {{.Requester}} <span class="muted small">{{when .CreatedAt}}</span>
+      {{if .AdminOwned}}<span class="tag admin">admin-owned</span>{{end}}{{if .DeleteApproval}} <span class="tag protected">deletion needs approval</span>{{end}}</div>
     <p>{{.Description}}</p>
     <blockquote>{{.Justification}}</blockquote>
     <form method="post" action="/mod/group-requests/{{.ID}}" class="row-form">{{template "csrf" $.CSRF}}

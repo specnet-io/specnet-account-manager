@@ -103,9 +103,43 @@ func exercise(t *testing.T, s *Store) {
 	if l, _ := s.ListManagedGroups(ctx); len(l) != 1 || l[0].Owners[0] != "carol" {
 		t.Fatal("list managed")
 	}
+	// ownership options: delete approval keeps owners, admin-owned drops them
+	must(t, s.SetGroupFlags(ctx, "g1", false, true))
+	if g, _ := s.GetManagedGroup(ctx, "g1"); g.AdminOwned || !g.DeleteApproval || len(g.Owners) != 1 {
+		t.Fatalf("delete approval: %+v", g)
+	}
+	must(t, s.SetGroupFlags(ctx, "g1", true, true))
+	if l, _ := s.ListManagedGroups(ctx); !l[0].AdminOwned || !l[0].DeleteApproval || len(l[0].Owners) != 0 {
+		t.Fatalf("admin-owned: %+v", l[0])
+	}
+	if s.SetGroupFlags(ctx, "nope", true, false) != ErrNotFound {
+		t.Fatal("flags on a missing group")
+	}
+	gr := &GroupRequest{Name: "g2", Description: "d", Justification: "j", Requester: "alice", Status: StatusPending, AdminOwned: true, DeleteApproval: true}
+	must(t, s.CreateGroupRequest(ctx, gr))
+	if got, _ := s.GetGroupRequest(ctx, gr.ID); !got.AdminOwned || !got.DeleteApproval {
+		t.Fatalf("group request flags: %+v", got)
+	}
+
+	// delete requests
+	dr := &DeleteRequest{GroupName: "g1", Requester: "mod", Reason: "unused", Status: StatusPending}
+	must(t, s.CreateDeleteRequest(ctx, dr))
+	if l, _ := s.ListDeleteRequests(ctx, "g1", StatusPending, 10); len(l) != 1 || l[0].Reason != "unused" {
+		t.Fatalf("delete requests: %v", l)
+	}
+	must(t, s.SetDeleteRequestStatus(ctx, dr.ID, StatusPending, StatusDenied, "ida", "no"))
+	if s.SetDeleteRequestStatus(ctx, dr.ID, StatusPending, StatusApproved, "idb", "") != ErrNotFound {
+		t.Fatal("delete request status guard ignored")
+	}
+	dr2 := &DeleteRequest{GroupName: "g1", Requester: "mod", Status: StatusPending}
+	must(t, s.CreateDeleteRequest(ctx, dr2))
+
 	must(t, s.RemoveManagedGroup(ctx, "g1"))
 	if _, err := s.GetManagedGroup(ctx, "g1"); err != ErrNotFound {
 		t.Fatal("remove")
+	}
+	if got, _ := s.GetDeleteRequest(ctx, dr2.ID); got.Status != StatusCancelled {
+		t.Fatalf("pending delete request kept after remove: %s", got.Status)
 	}
 
 	// sessions

@@ -3,7 +3,7 @@
 :root {
   --bg: #0b0f0b; --card: rgba(14, 20, 14, .94); --panel-2: #121b12; --input: #050805;
   --green: #39ff14; --green-rgb: 57, 255, 20; --bright: #e6ffe0; --text: #b9f2ae; --muted: #5f8f57; --line: #1d3a19;
-  --danger: #ff4d4d; --warn: #ffc433; --info: #3fe0ff;
+  --danger: #ff4d4d; --warn: #ffc433; --info: #3fe0ff; --blue: #5aa9ff;
   --glow: 0 0 6px rgba(var(--green-rgb), .45);
   --font: "JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", Menlo, Consolas, "Liberation Mono", monospace;
   color-scheme: dark;
@@ -140,6 +140,21 @@ label .tag { align-self: flex-start; }
 .chips { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 .chips li { border: 1px solid var(--line); padding: .1rem .6rem; }
 .chips li::before { content: "#"; color: var(--muted); margin-right: .15em; }
+/* group kinds (groups tab legend): native = red, user-owned = green, admin-owned = blue; * = deletion needs approval */
+.g-native { color: var(--danger); }
+.g-user, a.g-user { color: var(--green); }
+.g-admin, a.g-admin { color: var(--blue); }
+h1.g-admin { text-shadow: 0 0 6px rgba(90, 169, 255, .45); }
+.chips li.g-native { border-color: var(--danger); }
+.chips li.g-user { border-color: rgba(var(--green-rgb), .6); }
+.chips li.g-admin { border-color: var(--blue); }
+.chips li.g-admin a { color: var(--blue); }
+.chips li.g-protected::after, .g-mark { content: "*"; color: var(--warn); font-weight: 700; }
+.chips li.g-protected::after { margin-left: .15em; }
+.legend { list-style: none; padding: 0; margin: .9rem 0 0; display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; color: var(--muted); }
+.legend .swatch { display: inline-block; width: .8em; height: .8em; margin-right: .4em; vertical-align: -.05em; border: 1px solid currentColor; background: currentColor; }
+.tag.admin { color: var(--blue); border-color: var(--blue); }
+.tag.protected { color: var(--warn); border-color: var(--warn); }
 .avatar { background: var(--line); object-fit: cover; outline: 1px solid var(--green); }
 .avatar.sm { width: 32px; height: 32px; }
 .avatar.lg { width: 96px; height: 96px; }

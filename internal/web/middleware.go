@@ -43,6 +43,8 @@ const (
 	RoleUser      = "user"
 	RoleModerator = "moderator"
 	RoleAdmin     = "admin"
+	// RoleGroupAdmin is a member of group_admin_group: owns admin-owned groups and approves protected deletions.
+	RoleGroupAdmin = "groupadmin"
 )
 
 // refreshEvery is how often a session's roles are re-read from the directory.
@@ -166,8 +168,11 @@ func (s *Server) rolesFor(ctx context.Context, dir directory.Directory, username
 		return nil, err
 	}
 	roles := []string{RoleUser}
-	mg, ag := s.settings.Get("moderator_group"), s.settings.Get("admin_group")
+	mg, ag, gg := s.settings.Get("moderator_group"), s.settings.Get("admin_group"), s.settings.Get("group_admin_group")
 	for _, g := range groups {
+		if gg != "" && strings.EqualFold(g, gg) {
+			roles = append(roles, RoleGroupAdmin)
+		}
 		if mg != "" && strings.EqualFold(g, mg) {
 			roles = append(roles, RoleModerator)
 		}
@@ -423,19 +428,35 @@ func (s *Server) emailsOf(ctx context.Context, dir directory.Directory, username
 
 // moderatorEmails returns the addresses of the moderator group's members.
 func (s *Server) moderatorEmails(ctx context.Context, dir directory.Directory) []string {
-	g, err := dir.GetGroup(ctx, s.settings.Get("moderator_group"))
+	return s.roleEmails(ctx, dir, "moderator_group", "")
+}
+
+// groupAdminEmails returns the addresses of the group admin group's members, leaving out `except` (a username).
+func (s *Server) groupAdminEmails(ctx context.Context, dir directory.Directory, except string) []string {
+	return s.roleEmails(ctx, dir, "group_admin_group", except)
+}
+
+func (s *Server) roleEmails(ctx context.Context, dir directory.Directory, setting, except string) []string {
+	g, err := dir.GetGroup(ctx, s.settings.Get(setting))
 	if err != nil {
-		s.log.Warn("cannot read moderator group for notifications", "err", err)
+		s.log.Warn("cannot read role group for notifications", "setting", setting, "err", err)
 		return nil
 	}
-	return s.emailsOf(ctx, dir, g.Members)
+	var users []string
+	for _, u := range g.Members {
+		if u != except {
+			users = append(users, u)
+		}
+	}
+	return s.emailsOf(ctx, dir, users)
 }
 
 // reserved reports whether the name is one of SAM's own groups: the role groups (owners could grant themselves
-// moderator or admin rights) and the message-of-the-day group. SAM never manages them, whatever else is configured.
+// moderator, admin or group admin rights) and the message-of-the-day group. SAM never manages them, whatever else
+// is configured.
 func (s *Server) reserved(name string) bool {
 	n := strings.ToLower(name)
-	for _, k := range []string{"moderator_group", "admin_group", "home_motd_group"} {
+	for _, k := range []string{"moderator_group", "admin_group", "group_admin_group", "home_motd_group"} {
 		if n == strings.ToLower(s.settings.Get(k)) {
 			return true
 		}
