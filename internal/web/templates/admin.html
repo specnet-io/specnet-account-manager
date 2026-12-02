@@ -8,7 +8,7 @@
     <dt>Notification queue</dt><dd>{{range $k, $v := .Data.Outbox}}{{$k}}: {{$v}} &nbsp; {{else}}empty{{end}}{{with .Data.OutboxError}}<br><span class="muted small">Last error: {{.}}</span>{{end}}</dd>
   </dl>
   <p class="muted small">Values marked <span class="tag">env</span> come from <code>SAM_*</code> environment variables and can only be changed there. Secrets are stored encrypted and never shown.</p>
-  <nav class="subtabs">{{range .Data.Sections}}<a href="#{{.ID}}">{{.Name}}</a>{{end}}</nav>
+  <nav class="subtabs">{{range .Data.Sections}}<a href="#{{.ID}}">{{.Name}}</a>{{end}}<a href="#encryption-key">Encryption key</a></nav>
 </section>
 {{range .Data.Sections}}
 <section class="card" id="{{.ID}}">
@@ -41,7 +41,35 @@
   </form>
   {{if eq .ID "directory-ldap"}}<form method="post" action="/admin/test/ldap" class="row-form">{{template "csrf" $.CSRF}}<button>Test directory connection</button></form>{{end}}
   {{if eq .ID "sign-in-oidc"}}<form method="post" action="/admin/test/oidc" class="row-form">{{template "csrf" $.CSRF}}<button>Test issuer discovery</button></form>{{end}}
+  {{if eq .ID "backups"}}
+  <h3>Create a backup</h3>
+  <p class="muted small">Downloads one encrypted file with the database (everything except sign-in sessions), the data directory's files, and an encryption key made for this backup alone: the copy inside is re-sealed with it, so the site's own key never leaves the server. The file is locked with HMAC-SHA256(PIN, file name without extension).</p>
+  <form method="post" action="/admin/backup" class="row-form">{{template "csrf" $.CSRF}}<button {{if not $.Data.BackupReady}}disabled title="set a backup PIN first"{{end}}>Download a backup</button></form>
+  <h3>Restore a backup</h3>
+  <p class="muted small">Replaces all data (requests, groups and owners, settings, activity, queued mail) with the backup's, re-sealed with this site's encryption key, then restarts SAM. Directory users and groups are not touched. Current sign-ins stay valid.</p>
+  <form method="post" action="/admin/restore" enctype="multipart/form-data" class="stack">
+    {{template "csrf" $.CSRF}}
+    <label>Backup file <input type="file" name="file" accept=".sambak" required></label>
+    <label>PIN <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" placeholder="{{if $.Data.BackupReady}}blank uses the saved PIN{{else}}4 digits{{end}}"></label>
+    <label class="check"><input type="checkbox" name="confirm" value="1" required> Replace all current data with this backup</label>
+    <button class="danger">Restore and restart</button>
+  </form>
+  {{end}}
   {{if eq .ID "notifications"}}<form method="post" action="/admin/test/mail" class="row-form">{{template "csrf" $.CSRF}}<input type="email" name="to" placeholder="send a test message to" required><button>Send test</button></form>{{end}}
 </section>
 {{end}}
+<section class="card" id="encryption-key">
+  <h2>Encryption key</h2>
+  <dl class="facts">
+    <dt>Fingerprint</dt><dd class="mono">{{.Data.KeyFingerprint}}</dd>
+    <dt>Read from</dt><dd>{{.Data.KeySource}}</dd>
+  </dl>
+  <p class="muted small">Changing the key re-seals every stored secret and queued message with the new one, keeps the new key in the data directory (where it takes precedence over <code>SAM_ENCRYPTION_KEY</code>), and restarts SAM. Save the new key somewhere safe first and update the deployment's <code>SAM_ENCRYPTION_KEY</code> afterwards. Make a key with <code>sam gen-key</code>: 32 bytes, base64 or hex.</p>
+  <form method="post" action="/admin/key" class="stack">
+    {{template "csrf" $.CSRF}}
+    <label>New key <input type="password" name="new_key" class="mono" autocomplete="off" required></label>
+    <label>New key again <input type="password" name="confirm_key" class="mono" autocomplete="off" required></label>
+    <button class="danger">Change key and restart</button>
+  </form>
+</section>
 {{end}}

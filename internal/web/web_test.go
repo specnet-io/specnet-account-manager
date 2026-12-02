@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,12 +43,16 @@ type harness struct {
 	st       *store.Store
 	settings *settings.Settings
 	notifier *notify.Notifier
+	sealer   *secret.Sealer
+	dataDir  string
+	restarts atomic.Int32
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "sam.db"))
+	dbPath := filepath.Join(t.TempDir(), "sam.db")
+	st, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +62,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, dir: newFakeDir(), mail: &mailbox{}, idp: newFakeIdP(t), st: st, settings: s}
+	h := &harness{t: t, dir: newFakeDir(), mail: &mailbox{}, idp: newFakeIdP(t), st: st, settings: s, sealer: sealer, dataDir: filepath.Dir(dbPath)}
 	for k, v := range map[string]string{"oidc_issuer": h.idp.srv.URL, "oidc_client_id": "sam", "oidc_client_secret": "s3cret", "support_email": "help@example.test"} {
 		if err := s.Set(ctx, k, v, "test"); err != nil {
 			t.Fatal(err)
@@ -68,7 +73,8 @@ func newHarness(t *testing.T) *harness {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h.notifier = notify.New(st, sealer, s, h.base, log)
 	h.notifier.SenderOverride = h.mail
-	srv, err := New(Config{BaseURL: h.base, Version: "test", DatabaseKind: "SQLite"}, st, s, sealer, h.notifier, log)
+	srv, err := New(Config{BaseURL: h.base, Version: "test", DatabaseKind: "SQLite", DataDir: h.dataDir, KeySource: "test",
+		Restart: func() { h.restarts.Add(1) }}, st, s, sealer, h.notifier, log)
 	if err != nil {
 		t.Fatal(err)
 	}

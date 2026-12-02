@@ -48,7 +48,7 @@ type Def struct {
 func (d Def) EnvName() string { return "SAM_" + strings.ToUpper(d.Key) }
 
 // Sections in display order.
-var Sections = []string{"General", "Home page", "Roles", "Sign-in (OIDC)", "Directory (LDAP)", "Notifications", "Profile"}
+var Sections = []string{"General", "Home page", "Roles", "Sign-in (OIDC)", "Directory (LDAP)", "Notifications", "Profile", "Backups"}
 
 // Defs is the full registry.
 var Defs = []Def{
@@ -114,6 +114,8 @@ var Defs = []Def{
 	{Key: "ssh_max_keys", Section: "Profile", Label: "Maximum keys per user", Kind: Int, Default: "10", Min: 1},
 	{Key: "gravatar_enabled", Section: "Profile", Label: "Show Gravatar images", Kind: Bool, Default: "true"},
 	{Key: "gravatar_default", Section: "Profile", Label: "Gravatar fallback image", Kind: Select, Options: []string{"identicon", "mp", "retro", "robohash", "monsterid", "wavatar", "blank"}, Default: "identicon"},
+
+	{Key: "backup_pin", Section: "Backups", Label: "Backup PIN", Help: "4 digits, reused for every backup: each file's key is HMAC-SHA256(PIN, file name). Needed again to restore. Only 10,000 possible PINs, so keep backup files somewhere only admins can read.", Kind: Secret},
 }
 
 var defIndex = func() map[string]Def {
@@ -347,6 +349,10 @@ func Validate(d Def, v string) error {
 			if err := checkPEM(v); err != nil {
 				return err
 			}
+		}
+	case "backup_pin":
+		if v != "" && (len(v) != 4 || strings.Trim(v, "0123456789") != "") {
+			return errors.New("must be exactly 4 digits")
 		}
 	case "home_links":
 		if _, err := ParseLinks(v); err != nil {

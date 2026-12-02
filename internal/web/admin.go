@@ -50,6 +50,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	p.Data["Database"] = s.cfg.DatabaseKind
 	p.Data["BaseURL"] = s.cfg.BaseURL
 	p.Data["Callback"] = s.cfg.BaseURL + "/auth/callback"
+	p.Data["KeyFingerprint"] = s.sealer.Fingerprint()
+	p.Data["KeySource"] = s.cfg.KeySource
+	p.Data["BackupReady"] = s.settings.IsSet("backup_pin")
 	s.render(w, r, http.StatusOK, "admin", p)
 }
 

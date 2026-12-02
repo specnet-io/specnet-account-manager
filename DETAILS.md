@@ -20,7 +20,41 @@ Nothing secret is stored in clear text:
 
 Secrets set through `SAM_*` variables are held in memory only. `NAME_FILE=/path` reads a value from a mounted secret file. The admin page never shows a secret back: a blank field keeps the stored value, and "clear" removes it. The activity log records which settings changed, never their values.
 
-Losing `SAM_ENCRYPTION_KEY` means re-entering the secret settings. Everything else keeps working: sessions, tokens and requests don't depend on it. Mail that is still queued is lost.
+Losing the encryption key means re-entering the secret settings. Everything else keeps working: sessions, tokens and requests don't depend on it. Mail that is still queued is lost. SAM refuses to start with a key that doesn't match the database (see [Key rotation](#key-rotation)) instead of silently losing the secrets; to start over with a new key, delete the `key_check` row from the `meta` table.
+
+## Key rotation
+
+An administrator changes the key on the admin page (*Encryption key*) by pasting a new 32-byte key twice (`sam gen-key`). SAM then:
+
+1. turns new requests away (503) and waits for running ones to finish, so nothing is sealed with the old key mid-way;
+2. writes the new key to `SAM_DATA_DIR/encryption.key.new` (mode 0600);
+3. in one database transaction, opens every sealed value with the old key and seals it with the new one: secret settings, queued mail, pending email changes, and the key check (below). Writers are blocked meanwhile (SQLite has one connection; on Postgres the tables are locked);
+4. renames the file to `encryption.key` and restarts in-process: the HTTP server shuts down gracefully, the database is reopened and everything is rebuilt with the new key. The process (and the container) keeps running.
+
+**Which key is used.** The database holds a *key check*: a known value sealed with the current key (`meta.key_check`). At startup SAM tries `encryption.key`, then `encryption.key.new`, then `SAM_ENCRYPTION_KEY`, and uses the first one that opens the check. So a rotated key keeps working after a container restart even though the deployment still passes the old `SAM_ENCRYPTION_KEY` (a warning is logged until it is updated). A crash at any step leaves a key that opens the database: before the commit the old key still matches and the `.new` file is discarded; after it, `.new` matches and is renamed into place. A database without a check (new, or from an older version) takes the first key found and gets one.
+
+The rotated key has to live somewhere SAM can write, which is the data directory: the deployment's secret file (`SAM_ENCRYPTION_KEY_FILE`) is normally read-only. On SQLite that puts the key next to the database file, so protect `/data` as you would the key. To move the key back into the deployment's secret store, set `SAM_ENCRYPTION_KEY` to the new key and delete `encryption.key`.
+
+Values the old key can't open (left over from an earlier lost key) are cleared and counted in the activity log. The columns that hold sealed values are listed once, in `keystore.sealedColumns`; rotation and backups depend on that list being complete.
+
+## Backups
+
+*Backups* on the admin page downloads one file, `sam-backup-<UTC time>-<random>.sambak`. It is a zip of:
+
+| File | Contents |
+|---|---|
+| `manifest.json` | name, time, who made it, SAM version, database kind, schema version, row count, key fingerprint, file list |
+| `database.json` | every table except sign-in sessions, as columns + rows (portable: a SQLite backup restores into Postgres and back) |
+| `encryption-key.txt` | `SAM_ENCRYPTION_KEY=<key>` for this backup's copy of the data |
+| `files/...` | every file in `SAM_DATA_DIR` except the live database and the live key |
+
+**A key per backup.** Each backup makes a fresh random key and re-seals its copy of the data with it. The key in `encryption-key.txt` opens only that backup and is never the running site's key, so a leaked backup doesn't expose the live key and no two backups share one. Making a backup doesn't change the live database.
+
+**The file's lock.** The file key is `HMAC-SHA256(key = PIN, message = file name without extension)`, used for AES-256-GCM. The PIN is the 4-digit `backup_pin` setting (*Backups*, stored sealed), the same for every backup. Layout: `SAMBAK1` and a newline, a 2-byte big-endian length, the name, a 12-byte nonce, then the ciphertext with its tag; the bytes before the nonce are the GCM additional data. The name is recorded in that header, so a browser-renamed download (`name (1).sambak`) still opens with the key derived from its original name; changing the recorded name breaks the tag. A short PIN makes this a weak lock: anyone holding the file can try all 10,000 PINs in well under a second. The PIN scheme was the user's choice (2026-12-02), so keep backup files where only administrators can read them and treat them as being as sensitive as the database.
+
+**Restore.** Upload the file with the PIN (blank uses the saved PIN) and tick the confirmation. SAM checks the file and refuses a backup from a newer schema. Then, with the same maintenance hold as a key rotation, it replaces all tables in one transaction with the backup's rows re-sealed with the running site's key, writes the backup's files into the data directory, records the restore in the (restored) activity log, and restarts. Current sign-in sessions survive, so the administrator stays signed in; the backup's sessions are never restored. The directory (users, groups, memberships) is not part of a backup: it is the source of truth and is backed up with the directory server. Restores are rate-limited and failed attempts are logged.
+
+Uploads up to 30 MiB are accepted, and only from signed-in admins on that one form; every other request body stays capped at 256 KiB. The limit keeps the whole upload in memory, because the `scratch` image has no `/tmp`.
 
 ## Database
 
@@ -38,6 +72,7 @@ Roles: `moderator_group`, `admin_group` (also owns the infra-groups), `published
 OIDC: `oidc_issuer`, `oidc_client_id`, `oidc_client_secret`, `oidc_scopes`, `oidc_username_claim`, `oidc_match_attribute` (`username`|`email`), `oidc_strip_domain`.
 LDAP: `ldap_profile` (`freeipa`|`openldap`), `ldap_url`, `ldap_starttls`, `ldap_ca_cert`, `ldap_insecure_skip_verify`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_base_dn`, `ldap_user_base`, `ldap_group_base`, `ldap_fas_groups`, `ldap_kerberos_realm`, `ldap_ssh_key_attribute`, `ldap_id_min`, `ldap_home_prefix`, `ldap_login_shell`, `ldap_timeout_seconds`.
 Notifications: `notify_provider` (`mailjet`|`smtp`|`log`|`none`), `mail_from_address`, `mail_from_name`, `mailjet_api_key`, `mailjet_api_secret`, `mailjet_api_url`, `smtp_host`, `smtp_port`, `smtp_security` (`starttls`|`tls`|`none`), `smtp_username`, `smtp_password`.
+Backups: `backup_pin` (secret, 4 digits; see [Backups](#backups)).
 Profile: `editable_fields`, `ssh_key_types`, `ssh_rsa_min_bits`, `ssh_max_keys`, `gravatar_enabled`, `gravatar_default`.
 
 ## Directory
@@ -138,7 +173,7 @@ Events are rendered from `internal/notify/templates/*.txt` (the first line is `S
 
 ## Web
 
-Server-rendered `html/template` pages and one stylesheet, with no JavaScript. That lets the CSP be `default-src 'none'`. Every POST needs a CSRF token: the session's token, or a per-browser cookie before sign-in. A POST with an `Origin` header from another site is rejected. Cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` with the `__Host-` prefix when the base URL is https. `X-Forwarded-For` is honoured only from `SAM_TRUSTED_PROXIES`, and the client IP is used for rate limits (account requests, password resets, password changes) and the activity log. Request bodies are capped at 256 KiB. `/healthz` is liveness and `/readyz` also checks the database.
+Server-rendered `html/template` pages and one stylesheet, with no JavaScript. That lets the CSP be `default-src 'none'`. Every POST needs a CSRF token: the session's token, or a per-browser cookie before sign-in. A POST with an `Origin` header from another site is rejected. Cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` with the `__Host-` prefix when the base URL is https. `X-Forwarded-For` is honoured only from `SAM_TRUSTED_PROXIES`, and the client IP is used for rate limits (account requests, password resets, password changes) and the activity log. Request bodies are capped at 256 KiB, except backup uploads (see [Backups](#backups)). `/healthz` is liveness and `/readyz` also checks the database.
 
 Tabs (user request 2026-12-02): **home**; **my-account** (`/account`: a security block with password and SSH keys, then the profile; `/profile`, `/password` and `/keys` redirect there and their forms still post to those paths); **my-access** (`/access`: current memberships, owned groups, group library, your requests; `/groups` redirects there, group pages stay at `/groups/<name>`); **access-management** (`/mod/requests`, moderators and admins: one *pending-requests* list with new accounts first, in red, then group, infra and join requests tagged by kind; moderators also get *groups* and *users*; `/mod/accounts` and `/mod/group-requests` redirect there); **activity**; **admin-panel** (`/admin`). The membership filter on my-access is CSS-only (radio buttons and sibling selectors), so the page still needs no JavaScript. Checkbox labels stay short; longer explanations are tooltips (`title`).
 

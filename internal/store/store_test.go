@@ -23,7 +23,7 @@ func stores(t *testing.T) map[string]*Store {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tbl := range []string{"settings", "sessions", "tokens", "account_requests", "group_requests", "join_requests", "managed_groups", "group_owners", "audit", "outbox"} {
+		for _, tbl := range []string{"settings", "sessions", "tokens", "account_requests", "group_requests", "join_requests", "managed_groups", "group_owners", "delete_requests", "audit", "outbox", "meta"} {
 			if _, err := p.db.Exec("DELETE FROM " + tbl); err != nil {
 				t.Fatal(err)
 			}

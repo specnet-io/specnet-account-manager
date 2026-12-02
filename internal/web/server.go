@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/specnet-io/specnet-account-manager/internal/auth"
@@ -33,6 +34,9 @@ type Config struct {
 	TrustedProxies []netip.Prefix // peers allowed to set X-Forwarded-For
 	Version        string
 	DatabaseKind   string
+	DataDir        string // SAM_DATA_DIR: holds a rotated key and the files a backup carries
+	KeySource      string // where the encryption key came from (admin page)
+	Restart        func() // asks main to restart SAM (after a key rotation or restore)
 }
 
 // Server holds the app's dependencies.
@@ -48,6 +52,9 @@ type Server struct {
 	limiter  *limiter
 	secure   bool
 	base     *url.URL
+
+	maint    atomic.Bool  // set while a key rotation or restore runs, until the restart
+	inflight atomic.Int64 // requests being handled
 
 	// DirectoryOverride replaces the LDAP client (tests).
 	DirectoryOverride directory.Directory
@@ -202,8 +209,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /admin", adm(s.admin))
 	mux.Handle("POST /admin/settings", adm(s.saveSettings))
 	mux.Handle("POST /admin/test/{what}", adm(s.adminTest))
+	mux.Handle("POST /admin/key", adm(s.rotateKey))
+	mux.Handle("POST /admin/backup", adm(s.createBackup))
+	mux.Handle("POST "+restorePath, adm(s.restoreBackup))
 
-	return s.recoverer(s.securityHeaders(s.withSession(s.csrf(mux))))
+	return s.recoverer(s.gate(s.securityHeaders(s.withSession(s.uploadLimit(s.csrf(mux))))))
 }
 
 func staticHandler(h http.Handler) http.Handler {
