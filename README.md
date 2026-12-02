@@ -7,22 +7,21 @@ Your directory (FreeIPA, or OpenLDAP) stays the source of truth. People sign in 
 ## What it does
 
 **Everyone with an account**
-- update their contact details (name, email, phone, title); email changes are confirmed by a link
-- change their password, or reset a forgotten one by email
-- add and remove SSH public keys (type and RSA size rules are configurable)
-- see their groups, ask to join groups, leave groups
-- ask for a new security group; once approved they own it and manage its members
+- **my-account:** change their password (or reset a forgotten one by email), add and remove SSH public keys (type and RSA size rules are configurable), and update their contact details (name, email, phone, title); email changes are confirmed by a link
+- **my-access:** see their memberships by kind (native, infrastructure, managed, owned), manage the groups they own, browse the group library, ask to join groups, leave groups
+- ask for a new security group; once approved they own it and manage its members, and they can delete it
+- hand a group they own to the organisation as an **infrastructure-group** (moderators or administrators approve)
 - Gravatar profile pictures, from their email address
 
 **People without an account** can request one. They confirm their email address, a moderator approves the request, and they get a link to choose a password.
 
 **Moderators** (members of a directory group, `sam-moderators` by default)
-- approve or deny account requests and group requests
-- manage every group SAM manages: members, owners, transfer ownership, delete
+- approve or deny requests from one **pending-requests** list: new accounts first, then new groups, infrastructure-group conversions and join requests
+- manage the members of every group SAM manages (infrastructure-groups included), and the owners of user-owned groups
 - bring existing directory groups under management
 - force a password reset (the old password stops working; the user is emailed a link)
 
-**Administrators** (a separate group, `sam-admins` by default) configure the application itself from the **Administration** page: sign-in, directory connection, notifications, roles and policies.
+**Administrators** (a separate group, `sam-admins` by default) configure the application itself from the **admin-panel**: sign-in, directory connection, notifications, roles and policies. They also own the infrastructure-groups: they decide conversion requests, hand groups back to a user owner, and delete them.
 
 Every event that matters sends an email: request received, approved or denied, password changed, SSH key added, membership changed, and so on. Mail goes through the **Mailjet API** by default, or **SMTP**. Everything is written to an activity log that moderators and administrators can read.
 
@@ -42,7 +41,7 @@ docker run -d --name sam -p 127.0.0.1:8080:8080 \
   -v sam-data:/data \
   ghcr.io/specnet-io/specnet-account-manager:latest
 
-# 3. first sign-in: a one-time link to the Administration page (valid 15 minutes)
+# 3. first sign-in: a one-time link to the admin-panel (valid 15 minutes)
 docker exec sam /sam admin-link
 ```
 
@@ -60,7 +59,7 @@ Open the link, then fill in **Sign-in (OIDC)** and **Directory (LDAP)**. Use the
 | `SAM_LISTEN` | `:8080` | |
 | `SAM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs are JSON on stdout. |
 
-Any setting on the Administration page can also be pinned with `SAM_<NAME>`, e.g. `SAM_OIDC_ISSUER`, `SAM_LDAP_BIND_PASSWORD`, `SAM_MAILJET_API_SECRET`. A pinned setting is read-only on the page. Every variable also accepts `<NAME>_FILE=/path`, for Docker, Kubernetes or Nomad secrets. The full list of settings is in [DETAILS.md](DETAILS.md#settings).
+Any setting on the admin-panel can also be pinned with `SAM_<NAME>`, e.g. `SAM_OIDC_ISSUER`, `SAM_LDAP_BIND_PASSWORD`, `SAM_MAILJET_API_SECRET`. A pinned setting is read-only on the page. Every variable also accepts `<NAME>_FILE=/path`, for Docker, Kubernetes or Nomad secrets. The full list of settings is in [DETAILS.md](DETAILS.md#settings).
 
 ### Sign-in provider
 

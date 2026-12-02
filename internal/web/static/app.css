@@ -71,6 +71,9 @@ footer::after {
 }
 .card.narrow { max-width: 520px; margin-left: auto; margin-right: auto; }
 .card.mod { border-color: rgba(var(--green-rgb), .25); border-left: 4px solid var(--warn); }
+.block + .block { border-top: 1px dashed var(--line); margin-top: 1.25rem; padding-top: 1rem; }
+h3 { font-size: 1rem; margin: 0 0 .6rem; }
+.narrow-form { max-width: 520px; }
 .hero { text-align: center; padding: 2rem 1.25rem; }
 .links { list-style: none; padding: 0; margin: 1rem 0 0; }
 .links li { margin: .3rem 0; }
@@ -140,21 +143,47 @@ label .tag { align-self: flex-start; }
 .chips { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 .chips li { border: 1px solid var(--line); padding: .1rem .6rem; }
 .chips li::before { content: "#"; color: var(--muted); margin-right: .15em; }
-/* group kinds (groups tab legend): native = red, user-owned = green, admin-owned = blue; * = deletion needs approval */
+/* group kinds (my-access legend): native = red, infra = blue, managed = green; owned (you have ownership control)
+   = yellow, layered over the kind. See DETAILS.md §Group ownership. */
 .g-native { color: var(--danger); }
-.g-user, a.g-user { color: var(--green); }
-.g-admin, a.g-admin { color: var(--blue); }
-h1.g-admin { text-shadow: 0 0 6px rgba(90, 169, 255, .45); }
+.g-managed, a.g-managed { color: var(--green); }
+.g-infra, a.g-infra { color: var(--blue); }
+.g-owned, a.g-owned { color: var(--warn); }
+h1.g-infra { text-shadow: 0 0 6px rgba(90, 169, 255, .45); }
+h1.g-owned { text-shadow: 0 0 6px rgba(255, 196, 51, .45); }
 .chips li.g-native { border-color: var(--danger); }
-.chips li.g-user { border-color: rgba(var(--green-rgb), .6); }
-.chips li.g-admin { border-color: var(--blue); }
-.chips li.g-admin a { color: var(--blue); }
-.chips li.g-protected::after, .g-mark { content: "*"; color: var(--warn); font-weight: 700; }
-.chips li.g-protected::after { margin-left: .15em; }
+.chips li.g-managed { border-color: rgba(var(--green-rgb), .6); }
+.chips li.g-infra { border-color: var(--blue); }
+.chips li.g-infra a { color: var(--blue); }
+.chips li.g-owned { border-color: var(--warn); }
+.chips li.g-owned a { color: var(--warn); }
 .legend { list-style: none; padding: 0; margin: .9rem 0 0; display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; color: var(--muted); }
 .legend .swatch { display: inline-block; width: .8em; height: .8em; margin-right: .4em; vertical-align: -.05em; border: 1px solid currentColor; background: currentColor; }
-.tag.admin { color: var(--blue); border-color: var(--blue); }
-.tag.protected { color: var(--warn); border-color: var(--warn); }
+.tag.native { color: var(--danger); border-color: var(--danger); }
+.tag.managed { color: var(--green); border-color: rgba(var(--green-rgb), .6); }
+.tag.infra { color: var(--blue); border-color: var(--blue); }
+.tag.owned { color: var(--warn); border-color: var(--warn); }
+/* kind filter: radios (visually hidden) + labels as toggles; each checked radio hides the other kinds' chips */
+.kinds { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.kinds > input[type=radio] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.kinds > label { display: inline-block; cursor: pointer; padding: 0 .5rem; border: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
+.kinds > label:hover { color: var(--bright); }
+.kinds > input:checked + label { color: var(--green); border-color: var(--green); }
+.kinds > input:focus-visible + label { outline: 2px solid var(--green); outline-offset: 2px; }
+.kinds > .chips { flex-basis: 100%; margin-top: .5rem; }
+#show-native:checked ~ .chips li:not(.g-native),
+#show-infra:checked ~ .chips li:not(.g-infra),
+#show-managed:checked ~ .chips li:not(.g-managed),
+#show-owned:checked ~ .chips li:not(.g-owned) { display: none; }
+/* group library: 15 rows visible, the rest behind a scrollbar */
+.library { max-height: calc(2.5rem * 16); overflow: auto; border-bottom: 1px solid var(--line); }
+.library th, .library td { height: 2.5rem; padding-top: 0; padding-bottom: 0; vertical-align: middle; white-space: nowrap; }
+.library thead th { position: sticky; top: 0; background: var(--panel-2); z-index: 1; }
+/* a tooltip carries the details */
+.hint { cursor: help; }
+/* pending requests: new accounts first, in red */
+.request.req-account { border-left: 3px solid var(--danger); padding-left: .75rem; }
+.tag.req-account { color: var(--danger); border-color: var(--danger); }
 .avatar { background: var(--line); object-fit: cover; outline: 1px solid var(--green); }
 .avatar.sm { width: 32px; height: 32px; }
 .avatar.lg { width: 96px; height: 96px; }

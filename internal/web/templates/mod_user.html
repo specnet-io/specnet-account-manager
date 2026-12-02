@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$u := .Data.User}}
-{{template "modtabs" "users"}}
+{{template "modtabs" .}}
 <section class="card">
   <div class="profile-head">
     {{with avatar $u.Email 192}}<img class="avatar lg" src="{{.}}" alt="" width="96" height="96">{{end}}

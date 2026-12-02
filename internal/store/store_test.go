@@ -103,43 +103,49 @@ func exercise(t *testing.T, s *Store) {
 	if l, _ := s.ListManagedGroups(ctx); len(l) != 1 || l[0].Owners[0] != "carol" {
 		t.Fatal("list managed")
 	}
-	// ownership options: delete approval keeps owners, admin-owned drops them
-	must(t, s.SetGroupFlags(ctx, "g1", false, true))
-	if g, _ := s.GetManagedGroup(ctx, "g1"); g.AdminOwned || !g.DeleteApproval || len(g.Owners) != 1 {
-		t.Fatalf("delete approval: %+v", g)
+	// infra: drops the user owners; back to managed needs exactly one new owner
+	must(t, s.SetInfra(ctx, "g1", true, ""))
+	if l, _ := s.ListManagedGroups(ctx); !l[0].Infra || len(l[0].Owners) != 0 {
+		t.Fatalf("infra: %+v", l[0])
 	}
-	must(t, s.SetGroupFlags(ctx, "g1", true, true))
-	if l, _ := s.ListManagedGroups(ctx); !l[0].AdminOwned || !l[0].DeleteApproval || len(l[0].Owners) != 0 {
-		t.Fatalf("admin-owned: %+v", l[0])
+	if s.SetInfra(ctx, "g1", false, "") == nil {
+		t.Fatal("managed group without an owner")
 	}
-	if s.SetGroupFlags(ctx, "nope", true, false) != ErrNotFound {
-		t.Fatal("flags on a missing group")
+	must(t, s.SetInfra(ctx, "g1", false, "dave"))
+	if g, _ := s.GetManagedGroup(ctx, "g1"); g.Infra || len(g.Owners) != 1 || g.Owners[0] != "dave" {
+		t.Fatalf("back to managed: %+v", g)
 	}
-	gr := &GroupRequest{Name: "g2", Description: "d", Justification: "j", Requester: "alice", Status: StatusPending, AdminOwned: true, DeleteApproval: true}
+	if s.SetInfra(ctx, "nope", true, "") != ErrNotFound {
+		t.Fatal("infra on a missing group")
+	}
+	gr := &GroupRequest{Name: "g2", Description: "d", Justification: "j", Requester: "alice", Status: StatusPending, Infra: true}
 	must(t, s.CreateGroupRequest(ctx, gr))
-	if got, _ := s.GetGroupRequest(ctx, gr.ID); !got.AdminOwned || !got.DeleteApproval {
-		t.Fatalf("group request flags: %+v", got)
+	if got, _ := s.GetGroupRequest(ctx, gr.ID); !got.Infra {
+		t.Fatalf("group request infra flag: %+v", got)
 	}
 
-	// delete requests
-	dr := &DeleteRequest{GroupName: "g1", Requester: "mod", Reason: "unused", Status: StatusPending}
-	must(t, s.CreateDeleteRequest(ctx, dr))
-	if l, _ := s.ListDeleteRequests(ctx, "g1", StatusPending, 10); len(l) != 1 || l[0].Reason != "unused" {
-		t.Fatalf("delete requests: %v", l)
+	// infra requests
+	ir := &InfraRequest{GroupName: "g1", Requester: "dave", Reason: "shared", Status: StatusPending}
+	must(t, s.CreateInfraRequest(ctx, ir))
+	if l, _ := s.ListInfraRequests(ctx, "g1", "dave", StatusPending, 10); len(l) != 1 || l[0].Reason != "shared" {
+		t.Fatalf("infra requests: %v", l)
 	}
-	must(t, s.SetDeleteRequestStatus(ctx, dr.ID, StatusPending, StatusDenied, "ida", "no"))
-	if s.SetDeleteRequestStatus(ctx, dr.ID, StatusPending, StatusApproved, "idb", "") != ErrNotFound {
-		t.Fatal("delete request status guard ignored")
+	if l, _ := s.ListInfraRequests(ctx, "", "erin", "", 10); len(l) != 0 {
+		t.Fatalf("requester filter: %v", l)
 	}
-	dr2 := &DeleteRequest{GroupName: "g1", Requester: "mod", Status: StatusPending}
-	must(t, s.CreateDeleteRequest(ctx, dr2))
+	must(t, s.SetInfraRequestStatus(ctx, ir.ID, StatusPending, StatusDenied, "mod", "no"))
+	if s.SetInfraRequestStatus(ctx, ir.ID, StatusPending, StatusApproved, "adm", "") != ErrNotFound {
+		t.Fatal("infra request status guard ignored")
+	}
+	ir2 := &InfraRequest{GroupName: "g1", Requester: "dave", Status: StatusPending}
+	must(t, s.CreateInfraRequest(ctx, ir2))
 
 	must(t, s.RemoveManagedGroup(ctx, "g1"))
 	if _, err := s.GetManagedGroup(ctx, "g1"); err != ErrNotFound {
 		t.Fatal("remove")
 	}
-	if got, _ := s.GetDeleteRequest(ctx, dr2.ID); got.Status != StatusCancelled {
-		t.Fatalf("pending delete request kept after remove: %s", got.Status)
+	if got, _ := s.GetInfraRequest(ctx, ir2.ID); got.Status != StatusCancelled {
+		t.Fatalf("pending infra request kept after remove: %s", got.Status)
 	}
 
 	// sessions

@@ -213,14 +213,14 @@ func TestAccountRequestLifecycle(t *testing.T) {
 	// a plain user cannot moderate
 	alice := h.browser()
 	alice.login("alice", "alice@example.test")
-	st, body = alice.get("/mod/accounts")
+	st, body = alice.get("/mod/requests")
 	must(t, st, body, 403)
 
 	mod := h.browser()
 	st, body = mod.login("mod", "mod@example.test")
-	must(t, st, body, 200, ">moderation<")
-	st, body = mod.get("/mod/accounts")
-	must(t, st, body, 200, "dave@example.test", "new hire")
+	must(t, st, body, 200, ">access-management<", ">my-account<", ">my-access<")
+	st, body = mod.get("/mod/accounts") // old page: redirects to pending-requests
+	must(t, st, body, 200, "Pending requests", `class="tag req-account">new account`, "dave@example.test", "new hire")
 	reqs, _ := h.st.ListAccountRequests(context.Background(), store.StatusPending, 10)
 	if len(reqs) != 1 {
 		t.Fatalf("pending requests: %d", len(reqs))
@@ -253,9 +253,9 @@ func TestAccountRequestLifecycle(t *testing.T) {
 	tok = strings.TrimPrefix(h.mailLink("verify_request", "eve@example.test", "/verify"), "/verify?t=")
 	anon.post("/verify", url.Values{"t": {tok}})
 	reqs, _ = h.st.ListAccountRequests(context.Background(), store.StatusPending, 10)
-	mod.get("/mod/accounts")
+	mod.get("/mod/requests")
 	st, body = mod.post("/mod/accounts/"+reqs[0].ID, url.Values{"decision": {"deny"}, "note": {"unknown person"}})
-	must(t, st, body, 200, "denied")
+	must(t, st, body, 200, "denied", "Recently decided")
 	h.notifier.Flush(context.Background())
 	if m := h.mail.find("account_denied", "eve@example.test"); m == nil || !strings.Contains(m.Text, "unknown person") {
 		t.Fatal("denial email missing or without note")
@@ -288,8 +288,11 @@ func TestProfileAndEmailChange(t *testing.T) {
 	h := newHarness(t)
 	b := h.browser()
 	b.login("alice", "alice@example.test")
-	st, body := b.get("/profile")
-	must(t, st, body, 200, "Contact information", "gravatar.com/avatar/")
+	st, body := b.get("/profile") // old page: redirects to my-account
+	must(t, st, body, 200, "<title>my account", "Security", `id="password"`, `id="ssh-keys"`, `id="profile"`, "gravatar.com/avatar/")
+	if i, j := strings.Index(body, `id="password"`), strings.Index(body, `id="profile"`); i > j {
+		t.Fatal("security block should come before the profile block")
+	}
 	st, body = b.post("/profile", url.Values{"given_name": {"Alicia"}, "surname": {"Smith"}, "display_name": {"Alicia S"}, "email": {"alicia@example.test"}, "phone": {"+1 (555) 010-0000"}, "mobile": {""}, "title": {"Engineer"}})
 	must(t, st, body, 200, "We sent a link to alicia@example.test")
 	u, _ := h.dir.GetUser(context.Background(), "alice")
@@ -317,7 +320,7 @@ func TestProfileAndEmailChange(t *testing.T) {
 	st, body = b.post("/password", url.Values{"current": {"wrong"}, "password": {"a brand new password"}, "confirm": {"a brand new password"}})
 	must(t, st, body, 422, "current password is not correct")
 	st, body = b.post("/password", url.Values{"current": {"alice-old-password"}, "password": {"a brand new password"}, "confirm": {"a brand new password"}})
-	must(t, st, body, 200, "Password changed")
+	must(t, st, body, 200, "Password changed", "<title>my account")
 }
 
 func TestSSHKeys(t *testing.T) {
@@ -440,7 +443,11 @@ func TestGroupsLifecycle(t *testing.T) {
 	if st != 404 {
 		t.Fatalf("role group reachable: %d", st)
 	}
-	st, body = mod.post("/groups/team-red/delete", url.Values{"confirm": {"team-red"}})
+	if st, _ = mod.post("/groups/team-red/delete", url.Values{"confirm": {"team-red"}}); st != 403 {
+		t.Fatalf("moderator deleted a group they don't own: %d", st)
+	}
+	bob.get("/groups/team-red")
+	st, body = bob.post("/groups/team-red/delete", url.Values{"confirm": {"team-red"}})
 	must(t, st, body, 200, "deleted")
 	if _, err := h.dir.GetGroup(ctx, "team-red"); err == nil {
 		t.Fatal("group not deleted")
@@ -501,8 +508,8 @@ func TestFASGroupsOnly(t *testing.T) {
 	if h.dir.isMember("devs", "bob") {
 		t.Fatal("bob added to a non-FAS group")
 	}
-	_, body = dave.get("/groups")
-	if strings.Contains(body, `href="/groups/devs"`) {
+	_, body = dave.get("/groups") // old page: redirects to my-access
+	if !strings.Contains(body, "Current memberships") || strings.Contains(body, `href="/groups/devs"`) {
 		t.Fatalf("non-FAS group still listed:\n%s", body)
 	}
 	h.dir.setFAS("devs", true)
@@ -582,9 +589,12 @@ func TestAdminSettingsAndRoles(t *testing.T) {
 	}
 	root := h.browser()
 	st, body := root.login("root", "root@example.test")
-	must(t, st, body, 200, ">administration<")
-	if strings.Contains(body, ">moderation<") {
-		t.Fatal("admin got moderator nav")
+	// admins see access-management (they decide infra requests) but not the moderator-only pages
+	must(t, st, body, 200, ">admin-panel<", ">access-management<")
+	for _, p := range []string{"/mod/groups", "/mod/users", "/mod/accounts"} {
+		if st, _ := root.get(p); st != 403 {
+			t.Fatalf("admin reached moderator page %s: %d", p, st)
+		}
 	}
 	st, body = root.get("/admin")
 	must(t, st, body, 200, "Mailjet API secret", h.base+"/auth/callback")
@@ -630,7 +640,7 @@ func TestAdminLinkBootstrap(t *testing.T) {
 	st, body := b.get("/admin-link?t=" + tok)
 	must(t, st, body, 200, "One-time setup sign-in")
 	st, body = b.post("/admin-link", url.Values{"t": {tok}})
-	must(t, st, body, 200, "Administration", "Setup administrator")
+	must(t, st, body, 200, "Admin panel", ">admin-panel<", "Setup administrator")
 	if st, _ := b.get("/profile"); st != 403 {
 		t.Fatalf("setup admin reached user pages: %d", st)
 	}
@@ -741,7 +751,7 @@ func TestHomePage(t *testing.T) {
 
 	alice := h.browser()
 	st, body := alice.login("alice", "alice@example.test")
-	must(t, st, body, 200, "<title>home · specnet account manager</title>", `class="on">home</a>`, ">ssh keys<",
+	must(t, st, body, 200, "<title>home · specnet account manager</title>", `class="on">home</a>`, ">my-account<",
 		"Maintenance Friday 22:00 UTC.", "&lt;b&gt;not bold&lt;/b&gt;", `href="https://wiki.example.test"`, "docs", ">SSO<",
 		"Specnet Root CA", "Specnet Issuing CA", "root", "intermediate", "/certs/ca-bundle.pem")
 	if i, j := strings.Index(body, "Wiki"), strings.Index(body, "Specnet Root CA"); i > j || strings.Index(body, "Maintenance") > i {

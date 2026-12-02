@@ -1,5 +1,5 @@
 {{define "content"}}
-{{template "modtabs" "users"}}
+{{template "modtabs" .}}
 <section class="card">
   <h1>Users</h1>
   <form method="get" action="/mod/users" class="row-form"><input name="q" value="{{.Data.Query}}" placeholder="username, name or email"><button>Search</button></form>

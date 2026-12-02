@@ -163,6 +163,26 @@ func TestOpenLDAPIntegration(t *testing.T) {
 	if found, _ := l.SearchGroups(ctx, suffix, 10); len(found) != 1 {
 		t.Fatal("group search")
 	}
+	// nested groups (the group library): a group DN in member is a subgroup, not a user
+	lib := "it-lib-" + suffix
+	if err := l.CreateGroup(ctx, lib, "library", alice); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := l.service(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = l.addMember(conn, lib, l.groupDN(group))
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lg, err := l.GetGroup(ctx, lib); err != nil || len(lg.Subgroups) != 1 || lg.Subgroups[0] != group || len(lg.Members) != 1 {
+		t.Fatalf("library group: %+v %v", lg, err)
+	}
+	if err := l.DeleteGroup(ctx, lib); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.SetGroupDescription(ctx, group, "changed"); err != nil {
 		t.Fatal(err)
 	}

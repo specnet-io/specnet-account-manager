@@ -584,13 +584,31 @@ func (l *LDAP) CACertificates(ctx context.Context) ([][]byte, error) {
 func (l *LDAP) toGroup(e *ldap.Entry) *Group {
 	g := &Group{DN: e.DN, Name: e.GetAttributeValue("cn"), Description: e.GetAttributeValue("description"),
 		FAS: hasValueFold(e.GetAttributeValues("objectClass"), "fasGroup")}
+	base, _ := ldap.ParseDN(l.cfg.GroupBase)
 	for _, m := range e.GetAttributeValues("member") {
 		if u := uidFromDN(m); u != "" {
 			g.Members = append(g.Members, u)
+		} else if cn := groupCN(base, m); cn != "" {
+			g.Subgroups = append(g.Subgroups, cn)
 		}
 	}
 	sort.Strings(g.Members)
+	sort.Strings(g.Subgroups)
 	return g
+}
+
+// groupCN returns the cn of a member DN that is a group under base (first RDN cn=...), else "".
+func groupCN(base *ldap.DN, dn string) string {
+	p, err := ldap.ParseDN(dn)
+	if err != nil || len(p.RDNs) == 0 || base == nil || !base.AncestorOfFold(p) {
+		return ""
+	}
+	for _, a := range p.RDNs[0].Attributes {
+		if strings.EqualFold(a.Type, "cn") {
+			return a.Value
+		}
+	}
+	return ""
 }
 
 func uidFromDN(dn string) string {

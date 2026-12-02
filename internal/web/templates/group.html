@@ -1,36 +1,20 @@
 {{define "content"}}
-{{$g := .Data.Group}}{{$name := .Data.Name}}{{$mg := .Data.Managed}}{{$gg := .Data.GroupAdminGroup}}
+{{$g := .Data.Group}}{{$name := .Data.Name}}{{$mg := .Data.Managed}}{{$ag := .Data.AdminGroup}}
 <section class="card">
-  <div class="head-row"><h1 class="{{if $mg.AdminOwned}}g-admin{{else}}g-user{{end}}">{{$name}}</h1><a href="/groups">All groups</a></div>
-  <p>{{if $mg.AdminOwned}}<span class="tag admin">admin-owned</span>{{else}}<span class="tag approved">user-owned</span>{{end}}
-    {{if $mg.DeleteApproval}}<span class="tag protected">deletion needs approval</span>{{end}}</p>
+  <div class="head-row"><h1 class="{{if .Data.Owns}}g-owned{{else if $mg.Infra}}g-infra{{else}}g-managed{{end}}">{{$name}}</h1><a href="/access">my-access</a></div>
+  <p>{{if $mg.Infra}}<span class="tag infra" title="Owned by the organisation ({{$ag}}). Moderators manage its members.">infrastructure-group</span>{{else}}<span class="tag managed" title="Owned and managed by its owners.">managed-group</span>{{end}}
+    {{if .Data.Owns}}<span class="tag owned">owned by you</span>{{end}}</p>
   {{if $g}}<p>{{or $g.Description "No description."}}</p>{{else}}<div class="flash err">This group no longer exists in the directory.</div>{{end}}
-  <p class="muted">Owners: {{if $mg.AdminOwned}}the {{$gg}} group{{else if $mg.Owners}}{{join $mg.Owners ", "}}{{else}}none (moderators decide requests){{end}}</p>
+  <p class="muted">Owners: {{if $mg.Infra}}the {{$ag}} group{{else if $mg.Owners}}{{join $mg.Owners ", "}}{{else}}none (moderators decide requests){{end}}</p>
   {{if $g}}{{if .Data.IsMember}}
     <form method="post" action="/groups/{{$name}}/leave" class="inline">{{template "csrf" .CSRF}}<button class="danger">Leave group</button></form>
   {{else if .Data.Pending}}<p><span class="tag pending">Your request is waiting</span></p>
   {{else}}
     <form method="post" action="/groups/{{$name}}/join" class="stack">{{template "csrf" .CSRF}}
-      <label>Note to the owners (optional) <input name="note" maxlength="500"></label>
+      <label>Note to the {{if or $mg.Infra (not $mg.Owners)}}moderators{{else}}owners{{end}} (optional) <input name="note" maxlength="500"></label>
       <button class="primary">Ask to join</button></form>
   {{end}}{{end}}
 </section>
-{{with .Data.DeleteRequest}}
-<section class="card mod">
-  <h2>Deletion requested</h2>
-  <p>{{.Requester}} asked to delete this group <span class="muted small">{{when .CreatedAt}}</span>. It is deleted once a member of {{$gg}} approves.</p>
-  {{with .Reason}}<blockquote>{{.}}</blockquote>{{end}}
-  {{if $.Data.CanDecideDelete}}
-  <form method="post" action="/groups/{{$name}}/delete-requests/{{.ID}}" class="row-form">{{template "csrf" $.CSRF}}
-    <input name="note" placeholder="Note to the requester (optional)" maxlength="1000">
-    <button name="decision" value="approve" class="danger">Approve and delete</button>
-    <button name="decision" value="deny">Deny</button></form>
-  {{else if eq .Requester $.Session.Username}}
-  <p class="muted small">Another member of {{$gg}} must approve it.</p>
-  <form method="post" action="/groups/{{$name}}/delete-requests/{{.ID}}" class="row-form">{{template "csrf" $.CSRF}}<button name="decision" value="cancel">Cancel request</button></form>
-  {{end}}
-</section>
-{{end}}
 {{if and .Data.CanManage $g}}
 <section class="card">
   <h2>Members ({{len $g.Members}})</h2>
@@ -55,37 +39,44 @@
   <h2>Description</h2>
   <form method="post" action="/groups/{{$name}}/description" class="row-form">{{template "csrf" .CSRF}}<input name="description" value="{{$g.Description}}" maxlength="256"><button>Save</button></form>
 </section>
+{{end}}
+{{if or .Data.CanRequestInfra .Data.InfraRequest .Data.CanSetOwners .Data.CanHandBack}}
 <section class="card">
   <h2>Ownership</h2>
-  <form method="post" action="/groups/{{$name}}/settings" class="stack">{{template "csrf" .CSRF}}
-    <label class="check"><input type="checkbox" name="admin_owned" value="on"{{if $mg.AdminOwned}} checked{{end}}> Admin-owned: give this group to {{$gg}}. Only its members can change the group after that{{if not $mg.AdminOwned}}, and you lose control of it{{end}}.</label>
-    {{if $mg.AdminOwned}}<label>Owner when handing it back to users (optional) <input name="owner" placeholder="username" autocapitalize="none"></label>{{end}}
-    {{if and $mg.DeleteApproval (not .Data.IsGroupAdmin)}}
-    <label class="check"><input type="checkbox" checked disabled> Deletion needs approval from {{$gg}}. Only its members can turn this off.</label>
-    <input type="hidden" name="delete_approval" value="on">
-    {{else}}
-    <label class="check"><input type="checkbox" name="delete_approval" value="on"{{if $mg.DeleteApproval}} checked{{end}}> Deletion needs approval from {{$gg}}. Ownership stays as it is{{if not .Data.IsGroupAdmin}}; only {{$gg}} can turn this off again{{end}}.</label>
-    {{end}}
-    <button>Save</button></form>
-</section>
-{{end}}
-{{if .Data.CanControl}}
-<section class="card mod">
-  <h2>{{if $mg.AdminOwned}}{{$gg}} controls{{else}}Moderator controls{{end}}</h2>
-  {{if not $mg.AdminOwned}}
+  {{with .Data.InfraRequest}}
+  <p><span class="tag pending">waiting</span> {{.Requester}} asked to make this an infrastructure-group <span class="muted small">{{when .CreatedAt}}</span>. Moderators or {{$ag}} decide it.</p>
+  {{with .Reason}}<blockquote>{{.}}</blockquote>{{end}}
+  {{if eq .Requester $.Session.Username}}
+  <form method="post" action="/groups/{{$name}}/infra-requests/{{.ID}}/cancel" class="row-form">{{template "csrf" $.CSRF}}<button>Cancel request</button></form>
+  {{end}}
+  {{else}}{{if .Data.CanRequestInfra}}
+  <form method="post" action="/groups/{{$name}}/infra-request" class="row-form">{{template "csrf" .CSRF}}
+    <input name="reason" placeholder="reason (optional)" maxlength="1000">
+    <button title="Ask moderators or {{$ag}} to give this group to the organisation. Once approved, {{$ag}} owns it, moderators manage its members, and you no longer own it.">Request infrastructure-group</button></form>
+  {{end}}{{end}}
+  {{if .Data.CanSetOwners}}
   <form method="post" action="/groups/{{$name}}/owners" class="row-form">{{template "csrf" .CSRF}}
     <select name="action"><option value="transfer">Transfer ownership to</option><option value="add">Add owner</option><option value="remove">Remove owner</option></select>
     <input name="username" placeholder="username" required autocapitalize="none">
     <button>Apply</button></form>
   {{end}}
-  {{if or (not $mg.DeleteApproval) .Data.IsGroupAdmin}}
-  <form method="post" action="/groups/{{$name}}/release" class="row-form">{{template "csrf" .CSRF}}<button>Stop managing (keep the directory group)</button></form>
+  {{if .Data.CanHandBack}}
+  <form method="post" action="/groups/{{$name}}/hand-back" class="row-form">{{template "csrf" .CSRF}}
+    <input name="owner" placeholder="new owner's username" required autocapitalize="none">
+    <button title="Make this a managed-group again, owned by the user you name.">Convert to managed-group</button></form>
   {{end}}
-  {{if not .Data.DeleteRequest}}
+</section>
+{{end}}
+{{if or .Data.Owns .Data.CanRelease}}
+<section class="card mod">
+  <h2>Danger zone</h2>
+  {{if .Data.CanRelease}}
+  <form method="post" action="/groups/{{$name}}/release" class="row-form">{{template "csrf" .CSRF}}<button title="SAM stops managing it; the directory group and its members stay.">Stop managing (keep the directory group)</button></form>
+  {{end}}
+  {{if .Data.Owns}}
   <form method="post" action="/groups/{{$name}}/delete" class="row-form">{{template "csrf" .CSRF}}
     <input name="confirm" placeholder="type {{$name}} to confirm" required>
-    {{if $mg.DeleteApproval}}<input name="reason" placeholder="reason (sent to {{$gg}})" maxlength="1000"><button class="danger">Request deletion</button>
-    {{else}}<button class="danger">Delete group from the directory</button>{{end}}</form>
+    <button class="danger">Delete group from the directory</button></form>
   {{end}}
 </section>
 {{end}}

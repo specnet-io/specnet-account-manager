@@ -1,6 +1,6 @@
 Subject: {{.Requester}} wants to join {{.Group}}
 
-{{.Requester}} asked to join the group "{{.Group}}", which {{if .AdminOwned}}the {{.OwnerGroup}} group owns{{else}}you own{{end}}.{{if .Note}}
+{{.Requester}} asked to join the group "{{.Group}}", {{if .Infra}}an infrastructure-group owned by {{.OwnerGroup}}{{else if .Owned}}which you own{{else}}which has no owner, so moderators decide{{end}}.{{if .Note}}
 
 Their note:
 {{.Note}}{{end}}

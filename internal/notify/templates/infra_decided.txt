@@ -1,0 +1,7 @@
+Subject: {{.Group}} {{if .Approved}}is now an infrastructure-group{{else}}stays a managed-group{{end}}
+
+Hello {{.Name}},
+
+{{.By}} {{if .Approved}}approved{{else}}denied{{end}} your request to make the group "{{.Group}}" an infrastructure-group.{{if .Approved}} It now belongs to the {{.OwnerGroup}} group and moderators manage its members; you no longer own it.{{end}}{{if .Note}}
+
+Note: {{.Note}}{{end}}

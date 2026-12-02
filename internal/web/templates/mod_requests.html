@@ -1,0 +1,42 @@
+{{define "content"}}
+{{template "modtabs" .}}
+<section class="card">
+  <h1>Pending requests</h1>
+  {{if not (or .Data.Accounts .Data.Others)}}<p class="muted">Nothing waiting.</p>{{end}}
+  {{range .Data.Accounts}}
+  <div class="request req-account">
+    <div><span class="tag req-account">new account</span> <strong>{{.Title}}</strong> · {{.Detail}} <span class="muted small">{{when .At}}</span></div>
+    <blockquote>{{.Text}}</blockquote>
+    <form method="post" action="{{.Action}}" class="row-form">{{template "csrf" $.CSRF}}
+      <input name="note" placeholder="Note to the requester (optional)" maxlength="1000">
+      <button name="decision" value="approve" class="primary">Approve</button>
+      <button name="decision" value="deny" class="danger">Deny</button></form>
+  </div>
+  {{end}}
+  {{range .Data.Others}}
+  <div class="request">
+    {{if eq .Kind "group"}}
+    <div><span class="tag managed">new group</span>{{if .Infra}} <span class="tag infra">infrastructure-group</span>{{end}} <strong>{{.Title}}</strong> · requested by {{.Who}} <span class="muted small">{{when .At}}</span></div>
+    <p>{{.Detail}}</p>
+    {{else if eq .Kind "infra"}}
+    <div><span class="tag infra">make infrastructure-group</span> <a href="/groups/{{.Title}}"><strong>{{.Title}}</strong></a> · owner {{.Who}} asks to give it to {{$.Data.AdminGroup}} <span class="muted small">{{when .At}}</span></div>
+    {{else}}
+    <div><span class="tag">join</span>{{if .Infra}} <span class="tag infra">infrastructure-group</span>{{end}} {{.Who}} wants to join <a href="/groups/{{.Title}}"><strong>{{.Title}}</strong></a> <span class="muted small">{{when .At}}</span></div>
+    {{end}}
+    {{with .Text}}<blockquote>{{.}}</blockquote>{{end}}
+    <form method="post" action="{{.Action}}" class="row-form">{{template "csrf" $.CSRF}}
+      {{if eq .Kind "join"}}<input type="hidden" name="back" value="/mod/requests">{{else}}<input name="note" placeholder="Note to the requester (optional)" maxlength="1000">{{end}}
+      <button name="decision" value="approve" class="primary">{{if eq .Kind "group"}}Create group{{else}}Approve{{end}}</button>
+      <button name="decision" value="deny" class="danger">Deny</button></form>
+  </div>
+  {{end}}
+</section>
+{{with .Data.Recent}}
+<section class="card">
+  <h2>Recently decided</h2>
+  <div class="scroll"><table><thead><tr><th>Request</th><th>By</th><th>Status</th><th>Decided by</th><th>Updated</th></tr></thead><tbody>
+  {{range .}}<tr><td>{{if eq .Kind "account"}}new account{{else if eq .Kind "group"}}new group{{else}}infrastructure-group{{end}} <strong>{{.Title}}</strong></td><td>{{.Who}}</td><td><span class="tag {{.Status}}">{{.Status}}</span></td><td>{{.DecidedBy}}</td><td class="small">{{when .At}}</td></tr>{{end}}
+  </tbody></table></div>
+</section>
+{{end}}
+{{end}}

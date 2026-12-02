@@ -28,7 +28,7 @@ func sectionID(name string) string {
 }
 
 func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
-	p := s.page(w, r, "Administration", "admin")
+	p := s.page(w, r, "Admin panel", "admin")
 	var sections []sectionView
 	for _, name := range settings.Sections {
 		sec := sectionView{Name: name, ID: sectionID(name)}
