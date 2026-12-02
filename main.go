@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/specnet-io/specnet-account-manager/internal/keystore"
 	"github.com/specnet-io/specnet-account-manager/internal/notify"
 	"github.com/specnet-io/specnet-account-manager/internal/secret"
 	"github.com/specnet-io/specnet-account-manager/internal/settings"
@@ -69,9 +70,10 @@ func usage() {
 type env struct {
 	listen   string
 	database string
+	dataDir  string
 	baseURL  string
 	proxies  []netip.Prefix
-	sealer   *secret.Sealer
+	envKey   []byte // SAM_ENCRYPTION_KEY, nil when unset (a rotated key in dataDir may stand in)
 	logLevel slog.Level
 }
 
@@ -94,11 +96,12 @@ func loadEnv() (*env, error) {
 	if dataDir == "" {
 		dataDir = "./data"
 	}
+	e.dataDir = strings.TrimRight(dataDir, "/")
 	if e.database, err = get("SAM_DATABASE_URL"); err != nil {
 		return nil, err
 	}
 	if e.database == "" {
-		e.database = "sqlite://" + strings.TrimRight(dataDir, "/") + "/sam.db"
+		e.database = "sqlite://" + e.dataDir + "/sam.db"
 	}
 	if e.baseURL, err = get("SAM_BASE_URL"); err != nil {
 		return nil, err
@@ -110,15 +113,10 @@ func loadEnv() (*env, error) {
 	if err != nil {
 		return nil, err
 	}
-	if key == "" {
-		return nil, errors.New("SAM_ENCRYPTION_KEY (or SAM_ENCRYPTION_KEY_FILE) is required; create one with: sam gen-key")
-	}
-	raw, err := secret.ParseKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("SAM_ENCRYPTION_KEY: %w", err)
-	}
-	if e.sealer, err = secret.NewSealer(raw); err != nil {
-		return nil, err
+	if key != "" { // required unless a rotated key exists: keystore.Resolve checks
+		if e.envKey, err = secret.ParseKey(key); err != nil {
+			return nil, fmt.Errorf("SAM_ENCRYPTION_KEY: %w", err)
+		}
 	}
 	proxies, err := get("SAM_TRUSTED_PROXIES")
 	if err != nil {
@@ -152,31 +150,58 @@ func dbKind(url string) string {
 	return "SQLite"
 }
 
+// serve runs SAM, starting it again in-process when the admin page asks (key rotation, restore). See DETAILS.md §Key rotation.
 func serve() error {
-	e, err := loadEnv()
-	if err != nil {
-		return err
-	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: e.logLevel}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	for {
+		restart, err := runOnce(ctx)
+		if err != nil || !restart || ctx.Err() != nil {
+			return err
+		}
+	}
+}
 
-	st, err := store.Open(ctx, e.database)
+func runOnce(ctx context.Context) (restart bool, err error) {
+	e, err := loadEnv()
 	if err != nil {
-		return err
+		return false, err
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: e.logLevel}))
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	st, err := store.Open(rctx, e.database)
+	if err != nil {
+		return false, err
 	}
 	defer st.Close()
-	s, err := settings.Load(ctx, st, e.sealer)
+	key, err := keystore.Resolve(rctx, st, e.dataDir, e.envKey, log)
 	if err != nil {
-		return err
+		return false, err
 	}
-	n := notify.New(st, e.sealer, s, strings.TrimRight(e.baseURL, "/"), log)
-	srv, err := web.New(web.Config{BaseURL: e.baseURL, TrustedProxies: e.proxies, Version: version, DatabaseKind: dbKind(e.database)}, st, s, e.sealer, n, log)
+	s, err := settings.Load(rctx, st, key.Sealer)
 	if err != nil {
-		return err
+		return false, err
 	}
-	go n.Run(ctx)
-	go housekeeping(ctx, st, s, log)
+	restartc := make(chan struct{}, 1)
+	n := notify.New(st, key.Sealer, s, strings.TrimRight(e.baseURL, "/"), log)
+	srv, err := web.New(web.Config{
+		BaseURL: e.baseURL, TrustedProxies: e.proxies, Version: version, DatabaseKind: dbKind(e.database),
+		DataDir: e.dataDir, KeySource: key.Source,
+		Restart: func() {
+			select {
+			case restartc <- struct{}{}:
+			default:
+			}
+		},
+	}, st, s, key.Sealer, n, log)
+	if err != nil {
+		return false, err
+	}
+	go n.Run(rctx)
+	go housekeeping(rctx, st, s, log)
+	go srv.RunBackups(rctx)
 
 	hs := &http.Server{
 		Addr:              e.listen,
@@ -189,16 +214,23 @@ func serve() error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()
-	log.Info("sam started", "version", version, "listen", e.listen, "base_url", e.baseURL, "database", dbKind(e.database))
+	log.Info("sam started", "version", version, "listen", e.listen, "base_url", e.baseURL, "database", dbKind(e.database), "key", key.Sealer.Fingerprint())
 	select {
 	case err := <-errc:
-		return err
+		return false, err
 	case <-ctx.Done():
+		log.Info("shutting down")
+	case <-restartc:
+		restart = true
+		log.Info("restarting")
 	}
-	log.Info("shutting down")
-	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return hs.Shutdown(sctx)
+	cancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer scancel()
+	if err := hs.Shutdown(sctx); err != nil {
+		return false, err
+	}
+	return restart, nil
 }
 
 func housekeeping(ctx context.Context, st *store.Store, s *settings.Settings, log *slog.Logger) {

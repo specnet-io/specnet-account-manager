@@ -265,6 +265,20 @@ var migrations = []string{
 		updated_at BIGINT NOT NULL
 	)`,
 	`CREATE INDEX ownership_offers_to ON ownership_offers (to_user, status)`,
+	// Small key/value facts about the database itself, e.g. the encryption key check. See DETAILS.md §Key rotation.
+	`CREATE TABLE meta (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	)`,
+	// Backup RSA key pairs; private keys sealed. Never part of a backup. See DETAILS.md §Backups.
+	`CREATE TABLE backup_keys (
+		id TEXT PRIMARY KEY,
+		public_pem TEXT NOT NULL,
+		private_key TEXT NOT NULL,
+		created_at BIGINT NOT NULL,
+		expires_at BIGINT NOT NULL,
+		created_by TEXT NOT NULL
+	)`,
 }
 
 func b2i(b bool) int {

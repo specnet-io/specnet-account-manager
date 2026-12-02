@@ -1,0 +1,6 @@
+Subject: Public key {{.Fingerprint}}
+
+{{.PublicKey}}
+
+Fingerprint: {{.Fingerprint}}
+Valid until: {{.Expires}}

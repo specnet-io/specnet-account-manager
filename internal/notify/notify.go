@@ -79,13 +79,20 @@ func (n *Notifier) Render(event string, to []string, data Data) (Message, error)
 	if !ok || !strings.HasPrefix(subject, "Subject: ") {
 		return Message{}, fmt.Errorf("template %s: first line must be 'Subject: ...'", event)
 	}
+	text := strings.TrimLeft(body, "\n")
+	if !bare[event] {
+		text += footer(n.settings)
+	}
 	return Message{
 		To:      to,
 		Subject: strings.TrimSpace(strings.TrimPrefix(subject, "Subject: ")),
-		Text:    strings.TrimLeft(body, "\n") + footer(n.settings),
+		Text:    text,
 		Event:   event,
 	}, nil
 }
+
+// bare events carry as little context as possible: no site name or support footer (user request 2026-12-02).
+var bare = map[string]bool{"backup_key": true}
 
 func footer(s *settings.Settings) string {
 	f := "\n-- \n" + s.Get("site_name") + "\n"

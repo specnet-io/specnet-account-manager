@@ -1,4 +1,4 @@
-# Validates every pull request: formatting, vet, unit tests, LDAP/Postgres integration tests, vulnerability scan, container build.
+# Validates every pull request: formatting, vet, unit tests, LDAP/Postgres/S3 integration tests, vulnerability scan, container build.
 name: CI
 
 on:

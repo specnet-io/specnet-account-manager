@@ -32,6 +32,7 @@ SAM is a single container listening on plain HTTP port 8080. Put it behind your 
 
 ```sh
 # 1. a key that encrypts every secret SAM stores; keep it safe, losing it means re-entering secrets
+#    (you can change it later on the Administration page)
 docker run --rm ghcr.io/specnet-io/specnet-account-manager:latest gen-key > sam_encryption_key
 
 # 2. run
@@ -53,10 +54,10 @@ Open the link, then fill in **Sign-in (OIDC)** and **Directory (LDAP)**. Use the
 | Variable | Default | |
 |---|---|---|
 | `SAM_BASE_URL` | (required) | Public URL, e.g. `https://accounts.example.com`. Used for links in emails and the OIDC redirect URI (`<base>/auth/callback`). |
-| `SAM_ENCRYPTION_KEY` | (required) | 32-byte key, base64 or hex (`sam gen-key`). Encrypts secrets, mail and sign-in state at rest. |
+| `SAM_ENCRYPTION_KEY` | (required) | 32-byte key, base64 or hex (`sam gen-key`). Encrypts secrets, mail and sign-in state at rest. After a key change on the Administration page, SAM uses `SAM_DATA_DIR/encryption.key` instead. |
 | `SAM_DATABASE_URL` | `sqlite:///data/sam.db` | Or `postgres://user:pass@host/db`. |
 | `SAM_TRUSTED_PROXIES` | (none) | Comma-separated IPs/CIDRs allowed to set `X-Forwarded-For`. |
-| `SAM_DATA_DIR` | `/data` | Where the SQLite file lives. |
+| `SAM_DATA_DIR` | `/data` | Where the SQLite file and a changed encryption key live. Must be writable and persistent. |
 | `SAM_LISTEN` | `:8080` | |
 | `SAM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs are JSON on stdout. |
 
@@ -83,6 +84,16 @@ ipa group-add sam-moderators && ipa group-add sam-admins
 ```
 
 Then set **Service account DN** to `uid=svc-sam,cn=users,cn=accounts,dc=example,dc=com` and **Base DN** to `dc=example,dc=com`. [DETAILS.md](DETAILS.md#freeipa) covers password expiry for this account and how resets behave.
+
+### Changing the encryption key
+
+Administration → *Encryption key*: paste a new key (`sam gen-key`) twice. SAM re-encrypts everything it stores with the new key, saves it as `SAM_DATA_DIR/encryption.key` and restarts itself. Save the new key, then update `SAM_ENCRYPTION_KEY` in your deployment. Until you do, SAM keeps using the file and logs a warning on every start. Details: [DETAILS.md](DETAILS.md#key-rotation).
+
+### Backup and restore
+
+Administration → *Backups*. **Download a backup** gives one encrypted `.sambak` file. It holds the database, the data directory's files, and a data key made just for that backup: the production encryption key is never in a backup. Each file is encrypted to an RSA key pair that SAM makes itself and replaces about every six months. The public key is emailed to each member of `sam-backup-manager` (this can be turned off). Download the private key and keep it somewhere safe outside SAM: with SAM's database gone, it is the only way to open a backup.
+
+Optionally point SAM at an S3 bucket (AWS, Linode, R2, MinIO, ...). The buttons then write to `backups/` and `keys/` in the bucket instead of downloading, and automatic backups can run every few hours or days, keeping the last N. To restore, upload the backup there. On a rebuilt server, first sign in with `sam admin-link`, then upload the backup together with its private key. SAM replaces its data with the backup's and restarts. Users and groups live in the directory, so back that up separately. Details: [DETAILS.md](DETAILS.md#backups).
 
 ## Versioning and releases
 

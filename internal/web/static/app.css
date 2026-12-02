@@ -207,3 +207,4 @@ blockquote { margin: .5rem 0; padding: .5rem .75rem; border-left: 3px solid var(
 @media (prefers-reduced-motion: reduce) { footer::after { animation: none; } }
 @media (max-width: 600px) { .brand img { height: 28px; } }
 .offer + .offer { margin-top: .75rem; }
+.danger-text { color: var(--danger); }

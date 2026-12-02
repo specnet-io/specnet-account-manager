@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/specnet-io/specnet-account-manager/internal/secret"
 	"github.com/specnet-io/specnet-account-manager/internal/store"
@@ -48,7 +49,7 @@ type Def struct {
 func (d Def) EnvName() string { return "SAM_" + strings.ToUpper(d.Key) }
 
 // Sections in display order.
-var Sections = []string{"General", "Home page", "Roles", "Sign-in (OIDC)", "Directory (LDAP)", "Notifications", "Profile"}
+var Sections = []string{"General", "Home page", "Roles", "Sign-in (OIDC)", "Directory (LDAP)", "Notifications", "Profile", "Backups"}
 
 // Defs is the full registry.
 var Defs = []Def{
@@ -114,6 +115,20 @@ var Defs = []Def{
 	{Key: "ssh_max_keys", Section: "Profile", Label: "Maximum keys per user", Kind: Int, Default: "10", Min: 1},
 	{Key: "gravatar_enabled", Section: "Profile", Label: "Show Gravatar images", Kind: Bool, Default: "true"},
 	{Key: "gravatar_default", Section: "Profile", Label: "Gravatar fallback image", Kind: Select, Options: []string{"identicon", "mp", "retro", "robohash", "monsterid", "wavatar", "blank"}, Default: "identicon"},
+
+	{Key: "backup_manager_group", Section: "Backups", Label: "Backup manager group", Help: "Directory group whose members are each emailed the new public key when the backup key pair changes. SAM never manages this group.", Kind: Text, Default: "sam-backup-manager"},
+	{Key: "backup_key_email", Section: "Backups", Label: "Email the new public key to the backup managers", Kind: Bool, Default: "true"},
+	{Key: "backup_key_days", Section: "Backups", Label: "Backup key pair lifetime (days)", Help: "A new RSA key pair is made when the current one expires; older ones are kept so their backups still restore.", Kind: Int, Default: "182", Min: 1},
+	{Key: "backup_s3_enabled", Section: "Backups", Label: "Write backups and keys to S3", Help: "When on, the backup and key buttons below write to the bucket (backups/ and keys/) instead of downloading.", Kind: Bool, Default: "false"},
+	{Key: "backup_s3_endpoint", Section: "Backups", Label: "S3 endpoint", Help: "e.g. https://s3.us-east-1.amazonaws.com, https://us-ord-1.linodeobjects.com, https://<account>.r2.cloudflarestorage.com", Kind: Text},
+	{Key: "backup_s3_region", Section: "Backups", Label: "S3 region", Help: "auto for Cloudflare R2.", Kind: Text, Default: "us-east-1"},
+	{Key: "backup_s3_bucket", Section: "Backups", Label: "S3 bucket", Kind: Text},
+	{Key: "backup_s3_path_style", Section: "Backups", Label: "Path-style URLs (endpoint/bucket/key)", Help: "Off: bucket.endpoint/key (virtual-hosted).", Kind: Bool, Default: "true"},
+	{Key: "backup_s3_access_key", Section: "Backups", Label: "S3 access key ID", Kind: Text},
+	{Key: "backup_s3_secret_key", Section: "Backups", Label: "S3 secret access key", Kind: Secret},
+	{Key: "backup_auto_enabled", Section: "Backups", Label: "Automatic backups (needs S3)", Kind: Bool, Default: "false"},
+	{Key: "backup_interval", Section: "Backups", Label: "Automatic backup every", Help: "A number of hours or days, e.g. 6h, 24h, 7d. At least 1h.", Kind: Text, Default: "24h"},
+	{Key: "backup_keep", Section: "Backups", Label: "Keep this many automatic backups", Help: "Older automatic backups are deleted from the bucket; backups made with the button are never deleted.", Kind: Int, Default: "14", Min: 1},
 }
 
 var defIndex = func() map[string]Def {
@@ -348,6 +363,17 @@ func Validate(d Def, v string) error {
 				return err
 			}
 		}
+	case "backup_interval":
+		if _, err := ParseInterval(v); err != nil {
+			return err
+		}
+	case "backup_s3_endpoint":
+		if v != "" {
+			u, err := url.Parse(v)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				return errors.New("must be an http(s) URL")
+			}
+		}
 	case "home_links":
 		if _, err := ParseLinks(v); err != nil {
 			return err
@@ -417,4 +443,25 @@ func ParseLinks(v string) ([]Link, error) {
 		out = append(out, l)
 	}
 	return out, nil
+}
+
+// ParseInterval reads a backup interval: whole hours ("6h") or days ("7d"), at least an hour. Empty is 24h.
+func ParseInterval(v string) (time.Duration, error) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" {
+		return 24 * time.Hour, nil
+	}
+	unit := time.Hour
+	switch {
+	case strings.HasSuffix(v, "d"):
+		unit = 24 * time.Hour
+	case strings.HasSuffix(v, "h"):
+	default:
+		return 0, errors.New("use hours or days, e.g. 6h or 7d")
+	}
+	n, err := strconv.Atoi(v[:len(v)-1])
+	if err != nil || n < 1 {
+		return 0, errors.New("use a whole number of hours or days, e.g. 6h or 7d")
+	}
+	return time.Duration(n) * unit, nil
 }

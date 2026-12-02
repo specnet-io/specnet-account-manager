@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/specnet-io/specnet-account-manager/internal/avatar"
+	"github.com/specnet-io/specnet-account-manager/internal/backup"
 	"github.com/specnet-io/specnet-account-manager/internal/directory"
 	"github.com/specnet-io/specnet-account-manager/internal/secret"
 	"github.com/specnet-io/specnet-account-manager/internal/store"
@@ -103,7 +104,26 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		if !strings.HasPrefix(r.URL.Path, "/static/") {
 			h.Set("Cache-Control", "no-store")
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+		if r.URL.Path != restorePath { // limited after the session is known: see uploadLimit
+			r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+const restorePath = "/admin/restore"
+
+// uploadLimit allows backup-sized bodies only to signed-in admins on the restore form. The limit stays under
+// the multipart in-memory threshold, as the container has no /tmp. See DETAILS.md §Backups.
+func (s *Server) uploadLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == restorePath {
+			limit := int64(256 << 10)
+			if se := sessionFrom(r); se != nil && se.HasRole(RoleAdmin) {
+				limit = backup.MaxSize + 512<<10
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -456,11 +476,12 @@ func (s *Server) roleEmails(ctx context.Context, dir directory.Directory, settin
 }
 
 // reserved reports whether the name is one of SAM's own groups: the role groups (owners could grant themselves
-// moderator or admin rights), the message-of-the-day group and the group library group (owners could publish
-// anything). SAM never manages them, whatever else is configured.
+// moderator or admin rights), the message-of-the-day group, the group library group (owners could publish
+// anything) and the backup manager group (owners could receive backup keys). SAM never manages them,
+// whatever else is configured.
 func (s *Server) reserved(name string) bool {
 	n := strings.ToLower(name)
-	for _, k := range []string{"moderator_group", "admin_group", "home_motd_group", "published_group"} {
+	for _, k := range []string{"moderator_group", "admin_group", "home_motd_group", "published_group", "backup_manager_group"} {
 		if n == strings.ToLower(s.settings.Get(k)) {
 			return true
 		}

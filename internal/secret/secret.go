@@ -20,6 +20,7 @@ const prefix = "enc:v1:"
 // Sealer encrypts and decrypts small values with one AES-256-GCM key.
 type Sealer struct {
 	aead cipher.AEAD
+	fp   string
 }
 
 // ParseKey decodes a base64 (std or url, padded or not) or hex 32-byte key.
@@ -55,8 +56,18 @@ func NewSealer(key []byte) (*Sealer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Sealer{aead: aead}, nil
+	return &Sealer{aead: aead, fp: Fingerprint(key)}, nil
 }
+
+// Fingerprint names a key without revealing it (shown on the admin page and in backups).
+func Fingerprint(key []byte) string {
+	sum := sha256.Sum256(append([]byte("sam-key-fingerprint:"), key...))
+	h := hex.EncodeToString(sum[:8])
+	return h[:4] + "-" + h[4:8] + "-" + h[8:12] + "-" + h[12:]
+}
+
+// Fingerprint of this sealer's key.
+func (s *Sealer) Fingerprint() string { return s.fp }
 
 // Seal encrypts plaintext; aad binds the ciphertext to its purpose (e.g. the settings key).
 func (s *Sealer) Seal(plaintext []byte, aad string) string {
@@ -119,13 +130,19 @@ func Hash(token string) string {
 func Equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 // NewKey returns a fresh base64 encryption key for `sam gen-key`.
-func NewKey() string {
+func NewKey() string { return EncodeKey(NewRawKey()) }
+
+// NewRawKey returns 32 random bytes.
+func NewRawKey() []byte {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
 	}
-	return base64.StdEncoding.EncodeToString(b)
+	return b
 }
+
+// EncodeKey is the text form of a key (what SAM_ENCRYPTION_KEY holds).
+func EncodeKey(key []byte) string { return base64.StdEncoding.EncodeToString(key) }
 
 // Password returns a random throwaway password (used to lock out a forced-reset account).
 func Password() string {
