@@ -83,7 +83,7 @@ Groups come in three kinds (user request, 2026-12-02; replaces the admin-owned g
 
 ### Group library
 
-The my-access tab lists **published** groups: managed- and infra-groups nested in the library group (`published_group`, default `sam-published-groups`), read live from the directory. Publish a group in the directory, e.g. `ipa group-add-member sam-published-groups --groups=<group>`. Unpublished managed groups don't appear in the list but are found by the library's name search. A missing library group publishes nothing. The list shows 15 rows and scrolls beyond that. The library group is reserved: SAM never manages it, so owners can't publish their own groups.
+The my-access tab lists **published** groups: managed- and infra-groups nested in the library group (`published_group`, default `sam-published-groups`), read live from the directory. Moderators publish and unpublish groups on access-management → **published-groups** (`/mod/published`): publishing makes the group a member of the library group, exactly what `ipa group-add-member sam-published-groups --groups=<group>` does by hand, so both ways stay interchangeable. The library group must already exist in the directory, and the service account needs write access to it. **Native-groups cannot be published**: SAM refuses them, the tab lists native-groups nested by hand separately with only a remove button, and releasing or deleting a managed group unpublishes it first (best effort). Unpublished managed groups don't appear in the list but are found by the library's name search. A missing library group publishes nothing. The list shows 15 rows and scrolls beyond that. The library group is reserved: SAM never manages it, so owners can't publish their own groups.
 
 ## FreeIPA
 

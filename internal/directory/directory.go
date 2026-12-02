@@ -138,6 +138,10 @@ type Directory interface {
 	AddMember(ctx context.Context, group, username string) error
 	RemoveMember(ctx context.Context, group, username string) error
 	UserGroups(ctx context.Context, username string) ([]string, error)
+	// AddSubgroup / RemoveSubgroup nest or un-nest a group in another (idempotent); this is how groups are
+	// published in the group library. See DETAILS.md §Group library.
+	AddSubgroup(ctx context.Context, parent, child string) error
+	RemoveSubgroup(ctx context.Context, parent, child string) error
 
 	// CACertificates returns the directory's trusted CA certificates (DER), root and intermediates; nil when the
 	// profile has no such store (OpenLDAP). See DETAILS.md §Home page.

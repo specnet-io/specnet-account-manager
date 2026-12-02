@@ -43,6 +43,7 @@
 {{define "modtabs"}}{{$t := .Data.ModTab}}<nav class="subtabs">
 <a href="/mod/requests" {{if eq $t "requests"}}class="on"{{end}}>pending-requests</a>
 {{if .IsMod}}<a href="/mod/groups" {{if eq $t "groups"}}class="on"{{end}}>groups</a>
+<a href="/mod/published" {{if eq $t "published"}}class="on"{{end}}>published-groups</a>
 <a href="/mod/users" {{if eq $t "users"}}class="on"{{end}}>users</a>{{end}}
 </nav>{{end}}
 {{/* group kind legend; the swatch colours are the g-* classes in app.css */}}

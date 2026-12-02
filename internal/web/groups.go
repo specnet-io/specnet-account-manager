@@ -771,6 +771,7 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m.group != nil {
+		s.unpublish(r, m.dir, m.mg.Name)
 		if err := m.dir.DeleteGroup(r.Context(), m.mg.Name); err != nil {
 			s.back(w, r, back, userFacingGroup(err), true)
 			return
@@ -802,6 +803,7 @@ func (s *Server) releaseGroup(w http.ResponseWriter, r *http.Request) {
 		s.back(w, r, s.groupPath(m.mg.Name), "Something went wrong. Try again.", true)
 		return
 	}
+	s.unpublish(r, m.dir, m.mg.Name) // a native-group is never published
 	s.audit(r, "group.released", m.mg.Name, "no longer managed (directory group kept)")
 	s.back(w, r, groupsHome(r), m.mg.Name+" is no longer managed here. The directory group was kept.", false)
 }

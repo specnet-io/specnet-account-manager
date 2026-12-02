@@ -1,0 +1,26 @@
+{{define "content"}}
+{{template "modtabs" .}}
+<section class="card">
+  <h1>Published groups</h1>
+  <p class="muted small">Published groups are listed in everyone's group library on my-access. Publishing makes the group a member of <strong>{{.Data.Library}}</strong> in the directory. Only managed- and infrastructure-groups can be published; native-groups cannot.</p>
+  {{if .Data.Missing}}<div class="flash err" role="alert">The group library group {{.Data.Library}} does not exist in the directory. Create it there before publishing.</div>{{end}}
+  <form method="get" action="/mod/published" class="row-form"><input name="q" value="{{.Data.Query}}" placeholder="filter managed groups"><button>Filter</button></form>
+  <p class="muted small">{{.Data.Count}} published.</p>
+  <div class="scroll"><table><thead><tr><th>Group</th><th>Kind</th><th>Owners</th><th>Library</th><th></th></tr></thead><tbody>
+  {{range .Data.Rows}}<tr><td><a class="g-{{.Kind}}" href="/groups/{{.Name}}">{{.Name}}</a></td>
+    <td>{{template "kind_tag" .}}</td>
+    <td>{{if .Infra}}{{$.Data.AdminGroup}}{{else}}{{join .Owners ", "}}{{end}}</td>
+    <td>{{if .Published}}<span class="tag approved">published</span>{{else}}<span class="muted small">not published</span>{{end}}</td>
+    <td class="right"><form method="post" action="/mod/published">{{template "csrf" $.CSRF}}<input type="hidden" name="name" value="{{.Name}}">
+      {{if .Published}}<input type="hidden" name="publish" value="0"><button class="danger small">Unpublish</button>{{else}}<input type="hidden" name="publish" value="1"><button class="primary small">Publish</button>{{end}}</form></td></tr>
+  {{else}}<tr><td class="muted">{{if .Data.Query}}No managed groups match.{{else}}No managed groups yet.{{end}}</td></tr>{{end}}
+  </tbody></table></div>
+</section>
+{{if .Data.Stray}}<section class="card">
+  <h2>Native-groups in the library</h2>
+  <p class="muted small">These groups are members of {{.Data.Library}} but not managed here, so the group library ignores them. Remove them, or manage them on the groups tab first.</p>
+  <table><tbody>
+  {{range .Data.Stray}}<tr><td class="g-native">{{.}}</td><td class="right"><form method="post" action="/mod/published">{{template "csrf" $.CSRF}}<input type="hidden" name="name" value="{{.}}"><input type="hidden" name="publish" value="0"><button class="danger small">Remove</button></form></td></tr>{{end}}
+  </tbody></table>
+</section>{{end}}
+{{end}}

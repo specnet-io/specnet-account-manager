@@ -180,6 +180,28 @@ func TestOpenLDAPIntegration(t *testing.T) {
 	if lg, err := l.GetGroup(ctx, lib); err != nil || len(lg.Subgroups) != 1 || lg.Subgroups[0] != group || len(lg.Members) != 1 {
 		t.Fatalf("library group: %+v %v", lg, err)
 	}
+	// publish/unpublish through the interface (idempotent both ways)
+	if err := l.RemoveSubgroup(ctx, lib, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RemoveSubgroup(ctx, lib, group); err != nil {
+		t.Fatalf("unpublish twice: %v", err)
+	}
+	if lg, _ := l.GetGroup(ctx, lib); len(lg.Subgroups) != 0 {
+		t.Fatalf("after RemoveSubgroup: %v", lg.Subgroups)
+	}
+	if err := l.AddSubgroup(ctx, lib, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.AddSubgroup(ctx, lib, group); err != nil {
+		t.Fatalf("publish twice: %v", err)
+	}
+	if lg, _ := l.GetGroup(ctx, lib); len(lg.Subgroups) != 1 || lg.Subgroups[0] != group {
+		t.Fatalf("after AddSubgroup: %v", lg.Subgroups)
+	}
+	if err := l.AddSubgroup(ctx, lib, "no-such-"+suffix); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("publishing a missing group: %v", err)
+	}
 	if err := l.DeleteGroup(ctx, lib); err != nil {
 		t.Fatal(err)
 	}
