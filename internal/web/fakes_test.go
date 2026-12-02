@@ -234,6 +234,37 @@ func (f *fakeDir) RemoveMember(_ context.Context, g, u string) error {
 	gr.Members = keep
 	return nil
 }
+func (f *fakeDir) AddSubgroup(_ context.Context, parent, child string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gr, ok := f.groups[parent]
+	if !ok {
+		return directory.ErrNotFound
+	}
+	if _, ok := f.groups[child]; !ok {
+		return directory.ErrNotFound
+	}
+	if !has(gr.Subgroups, child) {
+		gr.Subgroups = append(gr.Subgroups, child)
+	}
+	return nil
+}
+func (f *fakeDir) RemoveSubgroup(_ context.Context, parent, child string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gr, ok := f.groups[parent]
+	if !ok {
+		return directory.ErrNotFound
+	}
+	var keep []string
+	for _, g := range gr.Subgroups {
+		if !strings.EqualFold(g, child) {
+			keep = append(keep, g)
+		}
+	}
+	gr.Subgroups = keep
+	return nil
+}
 func (f *fakeDir) UserGroups(_ context.Context, u string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

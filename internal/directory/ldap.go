@@ -800,6 +800,66 @@ func (l *LDAP) RemoveMember(ctx context.Context, group, username string) error {
 	return mapWriteErr(err)
 }
 
+// AddSubgroup makes child a member group of parent (idempotent).
+func (l *LDAP) AddSubgroup(ctx context.Context, parent, child string) error {
+	conn, err := l.service(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	c, err := l.findGroup(conn, child)
+	if err != nil {
+		return err
+	}
+	return l.addMember(conn, parent, c.DN)
+}
+
+// RemoveSubgroup removes child from parent's members (idempotent).
+func (l *LDAP) RemoveSubgroup(ctx context.Context, parent, child string) error {
+	conn, err := l.service(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	p, err := l.findGroup(conn, parent)
+	if err != nil {
+		return err
+	}
+	// match the stored DN, so a deleted child (dangling member on OpenLDAP) can still be removed
+	base, _ := ldap.ParseDN(l.cfg.GroupBase)
+	dn := l.groupDN(child)
+	if c, err := l.findGroup(conn, child); err == nil {
+		dn = c.DN
+	}
+	res, err := conn.Search(ldap.NewSearchRequest(p.DN, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 0, false,
+		"(objectClass=*)", []string{"member"}, nil))
+	if err != nil {
+		return err
+	}
+	found := ""
+	for _, e := range res.Entries {
+		for _, m := range e.GetAttributeValues("member") {
+			if strings.EqualFold(m, dn) || strings.EqualFold(groupCN(base, m), child) {
+				found = m
+				break
+			}
+		}
+	}
+	if found == "" {
+		return nil
+	}
+	req := ldap.NewModifyRequest(p.DN, nil)
+	req.Delete("member", []string{found})
+	err = conn.Modify(req)
+	switch {
+	case err == nil, ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchAttribute):
+		return nil
+	case ldap.IsErrorWithCode(err, ldap.LDAPResultObjectClassViolation):
+		return errors.New("a group must keep at least one member in this directory")
+	}
+	return mapWriteErr(err)
+}
+
 // UserGroups lists the groups the user is a direct member of.
 func (l *LDAP) UserGroups(ctx context.Context, username string) ([]string, error) {
 	conn, err := l.service(ctx)

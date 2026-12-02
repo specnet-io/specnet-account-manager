@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -403,5 +404,86 @@ func TestOwnershipOffers(t *testing.T) {
 	root.login("root", "root@example.test")
 	if _, body = root.get("/groups/team-x"); strings.Contains(body, ">Transfer ownership</button>") {
 		t.Fatal("transfer offered on an infra-group")
+	}
+}
+
+// Moderators publish managed- and infra-groups in the group library from the published-groups tab: publishing
+// nests the group in published_group. Native-groups can't be published, and a released group is unpublished.
+func TestPublishedGroups(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	for _, n := range []string{"team-blue", "infra-dns", "plain-native"} {
+		if err := h.dir.CreateGroup(ctx, n, n, "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.st.AddManagedGroup(ctx, "team-blue", "test", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.AddManagedGroup(ctx, "infra-dns", "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetInfra(ctx, "infra-dns", true, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// only moderators get the tab
+	alice := h.browser()
+	alice.login("alice", "alice@example.test")
+	if st, _ := alice.get("/mod/published"); st != http.StatusForbidden {
+		t.Fatalf("a user reached the published-groups tab: %d", st)
+	}
+
+	mod := h.browser()
+	mod.login("mod", "mod@example.test")
+	// the library group doesn't exist yet
+	st, body := mod.get("/mod/published")
+	must(t, st, body, 200, "published-groups", "Published groups", "native-groups cannot", "does not exist in the directory")
+	st, body = mod.post("/mod/published", url.Values{"name": {"team-blue"}, "publish": {"1"}})
+	must(t, st, body, 200, "does not exist in the directory")
+
+	h.dir.nest("sam-published-groups", "plain-native") // nested by hand in the directory
+	st, body = mod.get("/mod/published")
+	must(t, st, body, 200, "0 published.", "Native-groups in the library", `<td class="g-native">plain-native</td>`)
+
+	// publish a managed-group and an infra-group: they become members of the library group
+	for _, n := range []string{"team-blue", "infra-dns"} {
+		st, body = mod.post("/mod/published", url.Values{"name": {n}, "publish": {"1"}})
+		must(t, st, body, 200, n+" is published")
+	}
+	lib, _ := h.dir.GetGroup(ctx, "sam-published-groups")
+	if !has(lib.Subgroups, "team-blue") || !has(lib.Subgroups, "infra-dns") {
+		t.Fatalf("library subgroups: %v", lib.Subgroups)
+	}
+	_, body = mod.get("/mod/published")
+	must(t, 200, body, 200, "2 published.")
+	_, body = alice.get("/access")
+	must(t, 200, between(body, "Group library", "</section>"), 200, "team-blue", "infra-dns")
+
+	// native-groups and SAM's own groups can't be published
+	st, body = mod.post("/mod/published", url.Values{"name": {"staff"}, "publish": {"1"}})
+	must(t, st, body, 200, "staff is a native-group")
+	st, body = mod.post("/mod/published", url.Values{"name": {"sam-moderators"}, "publish": {"1"}})
+	must(t, st, body, 200, "cannot be published")
+
+	// a stray native-group can be removed
+	st, body = mod.post("/mod/published", url.Values{"name": {"plain-native"}, "publish": {"0"}})
+	must(t, st, body, 200, "plain-native is no longer published")
+
+	// unpublish
+	st, body = mod.post("/mod/published", url.Values{"name": {"infra-dns"}, "publish": {"0"}})
+	must(t, st, body, 200, "infra-dns is no longer published")
+	lib, _ = h.dir.GetGroup(ctx, "sam-published-groups")
+	if has(lib.Subgroups, "infra-dns") || has(lib.Subgroups, "plain-native") {
+		t.Fatalf("library subgroups after unpublishing: %v", lib.Subgroups)
+	}
+
+	// releasing a published group unpublishes it: native-groups are never published
+	mod.get("/groups/team-blue")
+	st, body = mod.post("/groups/team-blue/release", nil)
+	must(t, st, body, 200, "no longer managed here")
+	lib, _ = h.dir.GetGroup(ctx, "sam-published-groups")
+	if has(lib.Subgroups, "team-blue") {
+		t.Fatalf("released group still published: %v", lib.Subgroups)
 	}
 }

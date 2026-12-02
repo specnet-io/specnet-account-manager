@@ -68,7 +68,7 @@ var Defs = []Def{
 
 	{Key: "moderator_group", Section: "Roles", Label: "Moderator group", Help: "Directory group whose members approve requests and manage group membership, including infrastructure groups (but not their ownership).", Kind: Text, Default: "sam-moderators"},
 	{Key: "admin_group", Section: "Roles", Label: "Administrator group", Help: "Directory group whose members manage these settings and own the infrastructure groups.", Kind: Text, Default: "sam-admins"},
-	{Key: "published_group", Section: "Roles", Label: "Group library group", Help: "Managed groups nested in this directory group are listed in everyone's group library; the rest can only be found by search. Add or remove groups in the directory (FreeIPA: ipa group-add-member <this group> --groups=<group>). SAM never manages this group.", Kind: Text, Default: "sam-published-groups"},
+	{Key: "published_group", Section: "Roles", Label: "Group library group", Help: "Managed groups nested in this directory group are listed in everyone's group library; the rest can only be found by search. Moderators publish groups on access-management, published-groups (it nests them here; native-groups cannot be published). The group must exist in the directory. SAM never manages this group.", Kind: Text, Default: "sam-published-groups"},
 
 	{Key: "oidc_issuer", Section: "Sign-in (OIDC)", Label: "Issuer URL", Help: "e.g. https://sso.example.com/realms/main", Kind: Text},
 	{Key: "oidc_client_id", Section: "Sign-in (OIDC)", Label: "Client ID", Kind: Text},

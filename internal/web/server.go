@@ -190,6 +190,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /mod/group-requests/{id}", mod(s.decideGroupRequest))
 	mux.Handle("GET /mod/groups", mod(s.modGroups))
 	mux.Handle("POST /mod/groups/adopt", mod(s.adoptGroup))
+	mux.Handle("GET /mod/published", mod(s.modPublished))
+	mux.Handle("POST /mod/published", mod(s.publishGroup))
 	mux.Handle("GET /mod/users", mod(s.modUsers))
 	mux.Handle("GET /mod/users/{username}", mod(s.modUser))
 	mux.Handle("POST /mod/users/{username}/force-reset", mod(s.forceReset))
