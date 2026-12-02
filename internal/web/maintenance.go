@@ -2,6 +2,8 @@ package web
 
 import (
 	"bytes"
+	"context"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
@@ -107,71 +109,168 @@ func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 	s.restarting(w, r, "The encryption key was changed (new fingerprint "+secret.Fingerprint(key)+"). Every stored secret is now sealed with it. Save the new key and update SAM_ENCRYPTION_KEY in your deployment when convenient; until then SAM reads it from its data directory.")
 }
 
-func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
-	pin := s.settings.Get("backup_pin")
-	if pin == "" {
-		s.back(w, r, "/admin#backups", "Set a backup PIN first.", true)
+// RunBackups replaces expired backup keys and runs automatic backups, checking every minute. It counts as a
+// request in flight, so a key rotation or restore waits for it. See DETAILS.md §Backups.
+func (s *Server) RunBackups(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		s.inflight.Add(1)
+		if !s.maint.Load() {
+			s.backups.Tick(ctx)
+		}
+		s.inflight.Add(-1)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Backups is the backup service (tests).
+func (s *Server) Backups() *backup.Service { return s.backups }
+
+// deliver sends a backup or key file: a flash naming the S3 object, or the file itself.
+func (s *Server) deliver(w http.ResponseWriter, r *http.Request, out *backup.Output, what string) {
+	if out.Location != "" {
+		s.back(w, r, "/admin#backups", what+" written to "+out.Location+".", false)
 		return
 	}
-	now := time.Now()
-	name := backup.NewName(now)
-	data, m, err := backup.Create(r.Context(), s.store, s.sealer, backup.Options{
-		Name: name, PIN: pin, CreatedBy: actorName(r), AppVersion: s.cfg.Version, Database: s.cfg.DatabaseKind, DataDir: s.cfg.DataDir, Now: now,
-	})
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+out.Name+`"`)
+	w.Header().Set("Content-Length", fmt.Sprint(len(out.Data)))
+	w.Write(out.Data)
+}
+
+func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) {
+	out, err := s.backups.Backup(r.Context(), false, actorName(r))
 	if err != nil {
 		s.log.Error("backup failed", "err", err)
 		s.back(w, r, "/admin#backups", "Backup failed: "+err.Error(), true)
 		return
 	}
-	s.audit(r, "backup.created", name+backup.Ext, fmt.Sprintf("%d rows, %d files, key %s", m.Rows, len(m.Files), m.KeyFingerprint))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+backup.Ext+`"`)
-	w.Header().Set("Content-Length", fmt.Sprint(len(data)))
-	w.Write(data)
+	s.deliver(w, r, out, "Backup")
+}
+
+func (s *Server) exportBackupKey(w http.ResponseWriter, r *http.Request) {
+	half := r.PathValue("half")
+	if half != "public" && half != "private" {
+		s.fail(w, r, http.StatusNotFound, "Unknown key.")
+		return
+	}
+	out, err := s.backups.ExportKey(r.Context(), half == "private", actorName(r))
+	if err != nil {
+		s.back(w, r, "/admin#backups", "Key not exported: "+err.Error(), true)
+		return
+	}
+	s.deliver(w, r, out, strings.ToUpper(half[:1])+half[1:]+" key")
+}
+
+func (s *Server) newBackupKey(w http.ResponseWriter, r *http.Request) {
+	bk, err := s.backups.RotateKey(r.Context(), actorName(r))
+	if err != nil {
+		s.back(w, r, "/admin#backups", "No new key: "+err.Error(), true)
+		return
+	}
+	s.back(w, r, "/admin#backups", "New backup key pair "+backup.ShortID(bk.ID)+", valid until "+bk.ExpiresAt.UTC().Format("2006-01-02")+". Older key pairs are kept for restores.", false)
+}
+
+// formFile reads an optional uploaded file (empty name: none given).
+func formFile(r *http.Request, field string, max int64) ([]byte, string, error) {
+	f, fh, err := r.FormFile(field)
+	if err != nil {
+		return nil, "", nil
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || int64(len(b)) > max {
+		return nil, "", fmt.Errorf("%s is too large or could not be read", fh.Filename)
+	}
+	return b, fh.Filename, nil
 }
 
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	const to = "/admin#backups"
+	fail := func(msg string) { s.back(w, r, to, "Not restored: "+msg, true) }
 	if r.PostFormValue("confirm") == "" {
-		s.back(w, r, to, "Not restored: tick the box to confirm that all current data will be replaced.", true)
+		fail("tick the box to confirm that all current data will be replaced.")
 		return
 	}
-	f, fh, err := r.FormFile("file")
+	data, fileName, err := formFile(r, "file", backup.MaxSize)
+	if err != nil || fileName == "" {
+		fail("choose a backup file.")
+		return
+	}
+	privPEM, _, err := formFile(r, "private_key", 64<<10)
 	if err != nil {
-		s.back(w, r, to, "Not restored: choose a backup file.", true)
+		fail(err.Error())
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(f, backup.MaxSize+1))
-	f.Close()
-	if err != nil || len(data) > backup.MaxSize {
-		s.back(w, r, to, "Not restored: the file is too large or could not be read.", true)
+	pubPEM, _, err := formFile(r, "public_key", 64<<10)
+	if err != nil {
+		fail(err.Error())
 		return
-	}
-	pin := strings.TrimSpace(r.PostFormValue("pin"))
-	if pin == "" {
-		pin = s.settings.Get("backup_pin")
 	}
 	if !s.limiter.allow("restore:"+s.clientIP(r), 10, 10*time.Minute) {
-		s.back(w, r, to, "Not restored: too many attempts, wait a few minutes.", true)
+		fail("too many attempts, wait a few minutes.")
 		return
 	}
-	a, err := backup.Open(data, pin)
+	fileKey, err := backup.KeyID(data)
 	if err != nil {
-		s.audit(r, "backup.restore_failed", fh.Filename, err.Error())
-		s.back(w, r, to, "Not restored: "+err.Error(), true)
+		fail(err.Error())
+		return
+	}
+	var uploaded *backup.KeyPair
+	if len(privPEM) > 0 {
+		if uploaded, err = backup.ParsePrivateKey(privPEM); err != nil {
+			fail(err.Error())
+			return
+		}
+	}
+	if len(pubPEM) > 0 {
+		_, pubID, err := backup.ParsePublicKey(pubPEM)
+		switch {
+		case err != nil:
+			fail(err.Error())
+			return
+		case uploaded != nil && pubID != uploaded.ID:
+			fail("the public and private keys are not a pair.")
+			return
+		case pubID != fileKey:
+			fail("the backup was encrypted to key " + backup.ShortID(fileKey) + ", not to the uploaded public key " + backup.ShortID(pubID) + ".")
+			return
+		}
+	}
+	a, err := backup.Open(data, func(id string) (*rsa.PrivateKey, error) {
+		if uploaded != nil && uploaded.ID == id {
+			return uploaded.Private, nil
+		}
+		return s.backups.PrivateKey(r.Context(), id)
+	})
+	if err != nil {
+		s.audit(r, "backup.restore_failed", fileName, err.Error())
+		fail(err.Error())
 		return
 	}
 	var cleared int
 	err = s.exclusive(func() error {
 		var err error
-		cleared, err = backup.Restore(r.Context(), s.store, s.sealer, s.cfg.DataDir, a)
-		return err
+		if cleared, err = backup.Restore(r.Context(), s.store, s.sealer, s.cfg.DataDir, a); err != nil {
+			return err
+		}
+		if uploaded != nil && uploaded.ID == fileKey {
+			if err := s.backups.Import(r.Context(), uploaded, actorName(r)); err != nil {
+				s.log.Warn("keeping the uploaded backup key failed", "err", err)
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		s.back(w, r, to, "Not restored: "+err.Error(), true)
+		fail(err.Error())
 		return
 	}
-	detail := fmt.Sprintf("backup of %s by %s, %d rows, %d files", a.Manifest.CreatedAt.Format(time.RFC3339), a.Manifest.CreatedBy, a.Manifest.Rows, len(a.Files))
+	detail := fmt.Sprintf("backup of %s by %s, %d rows, %d files, key %s", a.Manifest.CreatedAt.Format(time.RFC3339), a.Manifest.CreatedBy, a.Manifest.Rows, len(a.Files), backup.ShortID(fileKey))
 	if cleared > 0 {
 		detail += fmt.Sprintf("; %d unreadable values cleared", cleared)
 	}

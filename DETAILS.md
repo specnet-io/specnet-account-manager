@@ -39,20 +39,40 @@ Values the old key can't open (left over from an earlier lost key) are cleared a
 
 ## Backups
 
-*Backups* on the admin page downloads one file, `sam-backup-<UTC time>-<random>.sambak`. It is a zip of:
+A backup is one file, `sam-backup-<UTC time>-<random>.sambak` (`sam-backup-auto-...` when the scheduler made it). Inside is a zip of:
 
 | File | Contents |
 |---|---|
-| `manifest.json` | name, time, who made it, SAM version, database kind, schema version, row count, key fingerprint, file list |
-| `database.json` | every table except sign-in sessions, as columns + rows (portable: a SQLite backup restores into Postgres and back) |
+| `manifest.json` | name, time, who made it, automatic or not, SAM version, database kind, schema version, row count, the RSA key pair's id, the data key's fingerprint, file list |
+| `database.json` | every table except sign-in sessions and the backup key pairs, as columns + rows (portable: a SQLite backup restores into Postgres and back) |
 | `encryption-key.txt` | `SAM_ENCRYPTION_KEY=<key>` for this backup's copy of the data |
 | `files/...` | every file in `SAM_DATA_DIR` except the live database and the live key |
 
-**A key per backup.** Each backup makes a fresh random key and re-seals its copy of the data with it. The key in `encryption-key.txt` opens only that backup and is never the running site's key, so a leaked backup doesn't expose the live key and no two backups share one. Making a backup doesn't change the live database.
+**A data key per backup** (user requirement 2026-12-02). Each backup makes a fresh random key and re-seals its copy of the data with it. The key in `encryption-key.txt` opens only that backup and is never the production key, so an exposed backup doesn't expose production. Making a backup doesn't change the live database or its key.
 
-**The file's lock.** The file key is `HMAC-SHA256(key = PIN, message = file name without extension)`, used for AES-256-GCM. The PIN is the 4-digit `backup_pin` setting (*Backups*, stored sealed), the same for every backup. Layout: `SAMBAK1` and a newline, a 2-byte big-endian length, the name, a 12-byte nonce, then the ciphertext with its tag; the bytes before the nonce are the GCM additional data. The name is recorded in that header, so a browser-renamed download (`name (1).sambak`) still opens with the key derived from its original name; changing the recorded name breaks the tag. A short PIN makes this a weak lock: anyone holding the file can try all 10,000 PINs in well under a second. The PIN scheme was the user's choice (2026-12-02), so keep backup files where only administrators can read them and treat them as being as sensitive as the database.
+**The file is encrypted to an RSA key pair.** File layout: `SAMBAK2` and a newline, a 2-byte big-endian length and the key pair's id (SHA-256 of the public key's DER, hex), a 2-byte length and the RSA-OAEP-SHA-256 encryption (label `sam-backup`) of a random 32-byte file key, a 12-byte nonce, then the zip encrypted with AES-256-GCM under that file key. Everything before the nonce is the GCM additional data, so the header can't be swapped.
 
-**Restore.** Upload the file with the PIN (blank uses the saved PIN) and tick the confirmation. SAM checks the file and refuses a backup from a newer schema. Then, with the same maintenance hold as a key rotation, it replaces all tables in one transaction with the backup's rows re-sealed with the running site's key, writes the backup's files into the data directory, records the restore in the (restored) activity log, and restarts. Current sign-in sessions survive, so the administrator stays signed in; the backup's sessions are never restored. The directory (users, groups, memberships) is not part of a backup: it is the source of truth and is backed up with the directory server. Restores are rate-limited and failed attempts are logged.
+**Key pairs.** SAM makes an RSA-4096 pair with the first backup or the scheduler's first check, and a new one when it expires (`backup_key_days`, default 182, about six months). *Replace key pair now* forces one early. Private keys are stored in `backup_keys`, sealed with the production key (a key rotation re-seals them too). Old pairs are kept, so every earlier backup still restores. The `backup_keys` table is never part of a backup, and a restore leaves it alone: restoring an old backup can't remove the keys of newer ones. When a pair is made:
+
+- if S3 is on, both halves are written to `keys/sam-backup-key-<date>-<short id>.pub.pem` and `.key.pem`;
+- if `backup_key_email` is on (default), each member of `backup_manager_group` (default `sam-backup-manager`, reserved like the role groups) gets their own email with only the public key, its short id and its expiry date. No site name or footer (user request).
+
+The admin page shows the current pair and has buttons for each half. With S3 off they download the PEM file; with S3 on they write it to `keys/`, and the admin fetches it from the bucket. Private keys are PKCS#8 PEM, unencrypted: anyone holding one, plus the backup, has the data. Every export is in the activity log.
+
+**Off-site copy.** The private key is what makes a backup usable without SAM's database. Keep a copy of every pair outside SAM: download it, or let S3 hold it. With S3, `keys/` sits in the same bucket as `backups/`, so whoever can read the bucket can read the backups. Give the bucket's credentials accordingly, or copy `keys/` somewhere else.
+
+**S3** (*Backups* settings: endpoint, region, bucket, path-style, access key, secret key). It is any S3 API: AWS, Linode/Akamai Object Storage, Cloudflare R2 (region `auto`), MinIO and others. `internal/s3` is a small Signature V4 client (put, ListObjectsV2, delete) on the standard library, so no SDK dependency. It goes through `HTTPS_PROXY` like every other outbound call. *Test S3 bucket* writes and deletes `keys/.sam-write-test` and lists `backups/`. When S3 is on, the backup button writes `backups/<name>.sambak` instead of downloading.
+
+**Automatic backups** need S3 and `backup_auto_enabled`. Every minute SAM checks whether the last automatic backup is older than `backup_interval` (`6h`, `24h`, `7d`; at least 1h). If so it writes one, then deletes the oldest automatic backups beyond `backup_keep`. Manual backups are never pruned. A failure is shown on the admin page, logged to the activity log, and retried after an hour (or the interval, if shorter). The schedule lives in `meta`, so it survives restarts.
+
+**Restore.** Upload the backup file and tick the confirmation; add the private key when this installation doesn't have the pair, for example a server rebuilt from nothing and reached with `sam admin-link`. A public key is optional and only checked, against the private key and against the file. SAM decrypts the file and refuses one from a newer schema. Then, with the same maintenance hold as a key rotation, it:
+
+1. replaces the tables in one transaction with the backup's rows, re-sealed with the running site's production key;
+2. writes the backup's files into the data directory;
+3. keeps an uploaded private key (stored as expired, so it opens old backups but new ones never use it);
+4. records the restore and restarts.
+
+Current sign-in sessions survive and the backup's are never restored. The directory (users, groups, memberships) is not part of a backup: it is the source of truth and is backed up with the directory server. Restores are rate-limited and failed attempts are logged.
 
 Uploads up to 30 MiB are accepted, and only from signed-in admins on that one form; every other request body stays capped at 256 KiB. The limit keeps the whole upload in memory, because the `scratch` image has no `/tmp`.
 
@@ -72,7 +92,7 @@ Roles: `moderator_group`, `admin_group` (also owns the infra-groups), `published
 OIDC: `oidc_issuer`, `oidc_client_id`, `oidc_client_secret`, `oidc_scopes`, `oidc_username_claim`, `oidc_match_attribute` (`username`|`email`), `oidc_strip_domain`.
 LDAP: `ldap_profile` (`freeipa`|`openldap`), `ldap_url`, `ldap_starttls`, `ldap_ca_cert`, `ldap_insecure_skip_verify`, `ldap_bind_dn`, `ldap_bind_password`, `ldap_base_dn`, `ldap_user_base`, `ldap_group_base`, `ldap_fas_groups`, `ldap_kerberos_realm`, `ldap_ssh_key_attribute`, `ldap_id_min`, `ldap_home_prefix`, `ldap_login_shell`, `ldap_timeout_seconds`.
 Notifications: `notify_provider` (`mailjet`|`smtp`|`log`|`none`), `mail_from_address`, `mail_from_name`, `mailjet_api_key`, `mailjet_api_secret`, `mailjet_api_url`, `smtp_host`, `smtp_port`, `smtp_security` (`starttls`|`tls`|`none`), `smtp_username`, `smtp_password`.
-Backups: `backup_pin` (secret, 4 digits; see [Backups](#backups)).
+Backups: `backup_manager_group`, `backup_key_email`, `backup_key_days`, `backup_s3_enabled`, `backup_s3_endpoint`, `backup_s3_region`, `backup_s3_bucket`, `backup_s3_path_style`, `backup_s3_access_key`, `backup_s3_secret_key`, `backup_auto_enabled`, `backup_interval`, `backup_keep` (see [Backups](#backups)).
 Profile: `editable_fields`, `ssh_key_types`, `ssh_rsa_min_bits`, `ssh_max_keys`, `gravatar_enabled`, `gravatar_default`.
 
 ## Directory
@@ -196,4 +216,4 @@ Multi-stage build to a `scratch` image: the static binary, CA certificates and z
 ## Testing
 
 - `go test ./...`: unit tests, plus end-to-end tests of the whole web app with an in-memory directory, a recording mail sender and a fake OIDC provider that signs real RS256 ID tokens and checks PKCE.
-- `test/integration.sh`: starts OpenLDAP (`osixia/openldap`, with the openssh-lpk schema loaded) and Postgres in containers. It runs the LDAP backend tests over LDAPS and over StartTLS, and the store tests against Postgres. CI runs both on every pull request and before every release.
+- `test/integration.sh`: starts OpenLDAP (`osixia/openldap`, with the openssh-lpk schema loaded) and Postgres in containers. It runs the LDAP backend tests over LDAPS and over StartTLS, the store tests against Postgres, and the S3 client against versitygw (an S3 gateway that checks Signature V4). The signer is also checked against AWS's own test vector in the unit tests. CI runs both on every pull request and before every release.

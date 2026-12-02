@@ -169,7 +169,7 @@ func TestResolveInterruptedRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	next, _ := secret.NewSealer(newKey)
-	if err := st.Replace(ctx, func(tb map[string]*store.Table) (map[string]*store.Table, error) {
+	if err := st.Replace(ctx, store.SealedTables, func(tb map[string]*store.Table) (map[string]*store.Table, error) {
 		_, err := Reseal(tb, k.Sealer, next)
 		return tb, err
 	}); err != nil {

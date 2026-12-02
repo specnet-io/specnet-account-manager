@@ -147,7 +147,7 @@ func Rotate(ctx context.Context, st *store.Store, dataDir string, cur *secret.Se
 	if err := writeKeyFile(file+".new", newKey); err != nil {
 		return 0, fmt.Errorf("cannot write the new key to the data directory: %w", err)
 	}
-	err = st.Replace(ctx, func(t map[string]*store.Table) (map[string]*store.Table, error) {
+	err = st.Replace(ctx, store.SealedTables, func(t map[string]*store.Table) (map[string]*store.Table, error) {
 		n, err := Reseal(t, cur, next)
 		cleared = n
 		return t, err
@@ -232,6 +232,9 @@ func SetCheck(tables map[string]*store.Table, sealer *secret.Sealer) {
 	t.Rows = append(t.Rows, row)
 }
 
+// BackupKeyAAD binds a sealed backup private key to its id.
+func BackupKeyAAD(id string) string { return "backup-key:" + id }
+
 // sealedColumns lists every column that can hold a sealed value and the additional data it was sealed with.
 // A new sealed column must be added here, or rotation and backups would leave it unreadable.
 var sealedColumns = []struct {
@@ -247,6 +250,10 @@ var sealedColumns = []struct {
 		return checkAAD, row[t.Col("key")] == checkKey
 	}},
 	{"outbox", "payload", func(*store.Table, []any) (string, bool) { return "outbox", true }},
+	{"backup_keys", "private_key", func(t *store.Table, row []any) (string, bool) {
+		id, _ := row[t.Col("id")].(string)
+		return BackupKeyAAD(id), true
+	}},
 	{"tokens", "data", func(t *store.Table, row []any) (string, bool) {
 		subject, _ := row[t.Col("subject")].(string)
 		return "email-change:" + subject, row[t.Col("purpose")] == store.PurposeEmailChange

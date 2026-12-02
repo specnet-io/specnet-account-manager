@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/specnet-io/specnet-account-manager/internal/auth"
+	"github.com/specnet-io/specnet-account-manager/internal/backup"
 	"github.com/specnet-io/specnet-account-manager/internal/directory"
 	"github.com/specnet-io/specnet-account-manager/internal/notify"
 	"github.com/specnet-io/specnet-account-manager/internal/secret"
@@ -53,6 +54,8 @@ type Server struct {
 	secure   bool
 	base     *url.URL
 
+	backups *backup.Service
+
 	maint    atomic.Bool  // set while a key rotation or restore runs, until the restart
 	inflight atomic.Int64 // requests being handled
 
@@ -77,6 +80,17 @@ func New(cfg Config, st *store.Store, s *settings.Settings, sealer *secret.Seale
 		limiter: newLimiter(),
 		secure:  base.Scheme == "https",
 		base:    base,
+	}
+	srv.backups = &backup.Service{
+		Store: st, Sealer: sealer, Settings: s, Log: log, Version: cfg.Version, Database: cfg.DatabaseKind, DataDir: cfg.DataDir,
+		Recipients: func(ctx context.Context) []string {
+			dir, err := srv.Dir()
+			if err != nil {
+				return nil
+			}
+			return srv.roleEmails(ctx, dir, "backup_manager_group", "")
+		},
+		Notify: func(ctx context.Context, to []string, data map[string]any) { n.Notify(ctx, "backup_key", to, data) },
 	}
 	if err := srv.parseTemplates(); err != nil {
 		return nil, err
@@ -211,6 +225,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /admin/test/{what}", adm(s.adminTest))
 	mux.Handle("POST /admin/key", adm(s.rotateKey))
 	mux.Handle("POST /admin/backup", adm(s.createBackup))
+	mux.Handle("POST /admin/backup-key/new", adm(s.newBackupKey))
+	mux.Handle("POST /admin/backup-key/{half}", adm(s.exportBackupKey))
 	mux.Handle("POST "+restorePath, adm(s.restoreBackup))
 
 	return s.recoverer(s.gate(s.securityHeaders(s.withSession(s.uploadLimit(s.csrf(mux))))))

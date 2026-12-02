@@ -91,7 +91,9 @@ Administration → *Encryption key*: paste a new key (`sam gen-key`) twice. SAM 
 
 ### Backup and restore
 
-Administration → *Backups*: set a 4-digit PIN once, then **Download a backup**. You get one encrypted `.sambak` file holding the database, the data directory's files, and an encryption key made just for that backup. To restore, upload the file there with the PIN; SAM replaces its data with the backup's and restarts. Users and groups live in the directory, so back that up separately. Anyone who has a backup file can guess a 4-digit PIN quickly, so keep backups where only administrators can read them. Details: [DETAILS.md](DETAILS.md#backups).
+Administration → *Backups*. **Download a backup** gives one encrypted `.sambak` file. It holds the database, the data directory's files, and a data key made just for that backup: the production encryption key is never in a backup. Each file is encrypted to an RSA key pair that SAM makes itself and replaces about every six months. The public key is emailed to each member of `sam-backup-manager` (this can be turned off). Download the private key and keep it somewhere safe outside SAM: with SAM's database gone, it is the only way to open a backup.
+
+Optionally point SAM at an S3 bucket (AWS, Linode, R2, MinIO, ...). The buttons then write to `backups/` and `keys/` in the bucket instead of downloading, and automatic backups can run every few hours or days, keeping the last N. To restore, upload the backup there. On a rebuilt server, first sign in with `sam admin-link`, then upload the backup together with its private key. SAM replaces its data with the backup's and restarts. Users and groups live in the directory, so back that up separately. Details: [DETAILS.md](DETAILS.md#backups).
 
 ## Versioning and releases
 

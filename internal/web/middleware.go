@@ -476,11 +476,12 @@ func (s *Server) roleEmails(ctx context.Context, dir directory.Directory, settin
 }
 
 // reserved reports whether the name is one of SAM's own groups: the role groups (owners could grant themselves
-// moderator or admin rights), the message-of-the-day group and the group library group (owners could publish
-// anything). SAM never manages them, whatever else is configured.
+// moderator or admin rights), the message-of-the-day group, the group library group (owners could publish
+// anything) and the backup manager group (owners could receive backup keys). SAM never manages them,
+// whatever else is configured.
 func (s *Server) reserved(name string) bool {
 	n := strings.ToLower(name)
-	for _, k := range []string{"moderator_group", "admin_group", "home_motd_group", "published_group"} {
+	for _, k := range []string{"moderator_group", "admin_group", "home_motd_group", "published_group", "backup_manager_group"} {
 		if n == strings.ToLower(s.settings.Get(k)) {
 			return true
 		}

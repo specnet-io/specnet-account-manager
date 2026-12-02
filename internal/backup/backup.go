@@ -1,5 +1,5 @@
 // Package backup writes and reads encrypted backup files: the database, the data directory's files and a
-// key unique to the backup. See DETAILS.md §Backups.
+// data key unique to the backup, encrypted to a rotating RSA key pair. See DETAILS.md §Backups.
 package backup
 
 import (
@@ -8,8 +8,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/hmac"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -36,8 +36,9 @@ const Ext = ".sambak"
 const MaxSize = 30 << 20
 
 const (
-	magic        = "SAMBAK1\n"
-	formatV      = 1
+	magic        = "SAMBAK2\n"
+	formatV      = 2
+	oaepLabel    = "sam-backup"
 	keyFileName  = "encryption-key.txt"
 	manifestName = "manifest.json"
 	databaseName = "database.json"
@@ -50,10 +51,12 @@ type Manifest struct {
 	Name           string    `json:"name"`
 	CreatedAt      time.Time `json:"created_at"`
 	CreatedBy      string    `json:"created_by"`
+	Automatic      bool      `json:"automatic"`
 	AppVersion     string    `json:"app_version"`
 	Database       string    `json:"database"`
 	SchemaVersion  int       `json:"schema_version"`
-	KeyFingerprint string    `json:"key_fingerprint"`
+	RSAKey         string    `json:"rsa_key"`         // id of the backup key pair the file is encrypted to
+	KeyFingerprint string    `json:"key_fingerprint"` // of the data key in encryption-key.txt
 	Rows           int       `json:"rows"`
 	Files          []string  `json:"files"`
 }
@@ -66,34 +69,27 @@ type Archive struct {
 	Files    map[string][]byte
 }
 
-// ValidPIN checks the PIN is exactly four digits.
-func ValidPIN(pin string) error {
-	if len(pin) != 4 || strings.Trim(pin, "0123456789") != "" {
-		return errors.New("the backup PIN must be exactly 4 digits")
-	}
-	return nil
-}
-
-// DeriveKey is the file key: HMAC-SHA256 keyed with the PIN over the file name without extension.
-func DeriveKey(stem, pin string) []byte {
-	m := hmac.New(sha256.New, []byte(pin))
-	m.Write([]byte(stem))
-	return m.Sum(nil)
-}
-
 // NewName returns a fresh backup name (without extension); the random tail keeps names unique.
-func NewName(now time.Time) string {
+// Automatic backups get their own prefix so pruning never touches manual ones.
+func NewName(now time.Time, auto bool) string {
 	b := make([]byte, 4)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
 	}
-	return "sam-backup-" + now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
+	p := "sam-backup-"
+	if auto {
+		p = AutoPrefix
+	}
+	return p + now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
 }
+
+// AutoPrefix starts the names of automatic backups.
+const AutoPrefix = "sam-backup-auto-"
 
 // Options for Create.
 type Options struct {
 	Name       string // from NewName
-	PIN        string
+	Automatic  bool
 	CreatedBy  string
 	AppVersion string
 	Database   string
@@ -107,11 +103,9 @@ func skipFile(rel string) bool {
 	return strings.HasPrefix(base, "sam.db") || strings.HasPrefix(base, keystore.FileName)
 }
 
-// Create builds an encrypted backup. Its database copy is re-sealed with a new key that only this backup holds.
-func Create(ctx context.Context, st *store.Store, live *secret.Sealer, o Options) ([]byte, *Manifest, error) {
-	if err := ValidPIN(o.PIN); err != nil {
-		return nil, nil, err
-	}
+// Create builds a backup encrypted to pub (key pair id keyID). Its database copy is re-sealed with a new data
+// key that only this backup holds, so the production key never leaves the server.
+func Create(ctx context.Context, st *store.Store, live *secret.Sealer, pub *rsa.PublicKey, keyID string, o Options) ([]byte, *Manifest, error) {
 	tables, schema, err := st.Export(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -124,8 +118,8 @@ func Create(ctx context.Context, st *store.Store, live *secret.Sealer, o Options
 	if _, err := keystore.Reseal(tables, live, bs); err != nil {
 		return nil, nil, err
 	}
-	m := &Manifest{Format: formatV, Name: o.Name, CreatedAt: o.Now.UTC(), CreatedBy: o.CreatedBy, AppVersion: o.AppVersion,
-		Database: o.Database, SchemaVersion: schema, KeyFingerprint: bs.Fingerprint(), Files: []string{}}
+	m := &Manifest{Format: formatV, Name: o.Name, CreatedAt: o.Now.UTC(), CreatedBy: o.CreatedBy, Automatic: o.Automatic,
+		AppVersion: o.AppVersion, Database: o.Database, SchemaVersion: schema, RSAKey: keyID, KeyFingerprint: bs.Fingerprint(), Files: []string{}}
 	for _, t := range tables {
 		m.Rows += len(t.Rows)
 	}
@@ -172,87 +166,123 @@ func Create(ctx context.Context, st *store.Store, live *secret.Sealer, o Options
 		return nil, nil, err
 	}
 	mj, _ := json.MarshalIndent(m, "", "  ")
-	if err := put(manifestName, mj); err != nil {
-		return nil, nil, err
-	}
-	if err := put(databaseName, db); err != nil {
-		return nil, nil, err
-	}
-	if err := put(keyFileName, []byte(keyText(m, key))); err != nil {
-		return nil, nil, err
+	for _, f := range []struct {
+		name string
+		b    []byte
+	}{{manifestName, mj}, {databaseName, db}, {keyFileName, []byte(keyText(m, key))}} {
+		if err := put(f.name, f.b); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := zw.Close(); err != nil {
 		return nil, nil, err
 	}
-	out, err := seal(o.Name, o.PIN, zbuf.Bytes())
+	out, err := seal(pub, keyID, zbuf.Bytes())
 	return out, m, err
 }
 
 func keyText(m *Manifest, key []byte) string {
-	return "SAM encryption key for backup " + m.Name + "\n\n" +
+	return "SAM data key for backup " + m.Name + "\n\n" +
 		"SAM_ENCRYPTION_KEY=" + secret.EncodeKey(key) + "\n" +
 		"fingerprint: " + m.KeyFingerprint + "\n\n" +
 		"Every sealed value in database.json (secret settings, queued mail, pending email changes) is encrypted\n" +
-		"with this key, and with no other: it was made for this backup and is not the key of the running site.\n" +
+		"with this key and no other: it was made for this backup and is not the key of the running site.\n" +
 		"Restoring on the admin page re-seals the data with the running site's key, so you don't type it anywhere.\n"
 }
 
-// header is the clear part of the file; it is authenticated as GCM additional data.
-func header(stem string) []byte {
+// File layout: magic | u16 len | key id | u16 len | RSA-OAEP-SHA256(file key) | 12-byte nonce | AES-256-GCM
+// ciphertext+tag. Everything before the nonce is the GCM additional data.
+func header(keyID string, wrapped []byte) []byte {
 	h := []byte(magic)
-	h = binary.BigEndian.AppendUint16(h, uint16(len(stem)))
-	return append(h, stem...)
+	h = binary.BigEndian.AppendUint16(h, uint16(len(keyID)))
+	h = append(h, keyID...)
+	h = binary.BigEndian.AppendUint16(h, uint16(len(wrapped)))
+	return append(h, wrapped...)
 }
 
-func aead(stem, pin string) (cipher.AEAD, error) {
-	block, err := aes.NewCipher(DeriveKey(stem, pin))
+func gcm(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
 	return cipher.NewGCM(block)
 }
 
-func seal(stem, pin string, plain []byte) ([]byte, error) {
-	if len(stem) == 0 || len(stem) > 255 {
-		return nil, errors.New("bad backup name")
-	}
-	g, err := aead(stem, pin)
+func seal(pub *rsa.PublicKey, keyID string, plain []byte) ([]byte, error) {
+	fileKey := secret.NewRawKey()
+	wrapped, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, fileKey, []byte(oaepLabel))
 	if err != nil {
 		return nil, err
 	}
-	h := header(stem)
+	g, err := gcm(fileKey)
+	if err != nil {
+		return nil, err
+	}
+	h := header(keyID, wrapped)
 	nonce := make([]byte, g.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	out := append(h, nonce...)
-	return g.Seal(out, nonce, plain, header(stem)), nil
+	out := append(bytes.Clone(h), nonce...)
+	return g.Seal(out, nonce, plain, h), nil
 }
 
-// ErrUnlock means the PIN (or the file) is wrong.
-var ErrUnlock = errors.New("cannot unlock the backup: wrong PIN, or the file is damaged")
+// ErrUnlock means the file and the private key don't belong together, or the file is damaged.
+var ErrUnlock = errors.New("cannot decrypt the backup: the private key doesn't match or the file is damaged")
 
-// Open decrypts and reads a backup. The key is derived from the name the file was created with, which its
-// header also records, so a renamed download (e.g. "name (1).sambak") still opens.
-func Open(data []byte, pin string) (*Archive, error) {
-	if err := ValidPIN(pin); err != nil {
+// NoKeyError means the private key the backup was encrypted to is not available.
+type NoKeyError struct{ ID string }
+
+func (e NoKeyError) Error() string {
+	return "this backup was encrypted to backup key " + ShortID(e.ID) + ", which this installation doesn't have: upload that private key with it"
+}
+
+// KeyID reads which backup key pair a file is encrypted to.
+func KeyID(data []byte) (string, error) {
+	id, _, _, err := parseHeader(data)
+	return id, err
+}
+
+func parseHeader(data []byte) (id string, wrapped []byte, hl int, err error) {
+	if len(data) < len(magic)+4 || string(data[:len(magic)]) != magic {
+		return "", nil, 0, errors.New("not a SAM backup file")
+	}
+	p := len(magic)
+	n := int(binary.BigEndian.Uint16(data[p:]))
+	p += 2
+	if n == 0 || len(data) < p+n+2 {
+		return "", nil, 0, errors.New("backup file is truncated")
+	}
+	id = string(data[p : p+n])
+	p += n
+	w := int(binary.BigEndian.Uint16(data[p:]))
+	p += 2
+	if w == 0 || len(data) < p+w+12+16 {
+		return "", nil, 0, errors.New("backup file is truncated")
+	}
+	return id, data[p : p+w], p + w, nil
+}
+
+// Open decrypts and reads a backup with the private key of the pair it was encrypted to.
+func Open(data []byte, priv func(id string) (*rsa.PrivateKey, error)) (*Archive, error) {
+	id, wrapped, hl, err := parseHeader(data)
+	if err != nil {
 		return nil, err
 	}
-	if len(data) < len(magic)+2 || string(data[:len(magic)]) != magic {
-		return nil, errors.New("not a SAM backup file")
+	pk, err := priv(id)
+	if err != nil {
+		return nil, err
 	}
-	n := int(binary.BigEndian.Uint16(data[len(magic):]))
-	hl := len(magic) + 2 + n
-	if n == 0 || len(data) < hl+12+16 {
-		return nil, errors.New("backup file is truncated")
+	fileKey, err := rsa.DecryptOAEP(sha256.New(), nil, pk, wrapped, []byte(oaepLabel))
+	if err != nil || len(fileKey) != 32 {
+		return nil, ErrUnlock
 	}
-	stem := string(data[len(magic)+2 : hl])
-	g, err := aead(stem, pin)
+	g, err := gcm(fileKey)
 	if err != nil {
 		return nil, err
 	}
 	ns := g.NonceSize()
-	plain, err := g.Open(nil, data[hl:hl+ns], data[hl+ns:], header(stem))
+	plain, err := g.Open(nil, data[hl:hl+ns], data[hl+ns:], data[:hl])
 	if err != nil {
 		return nil, ErrUnlock
 	}
@@ -260,8 +290,8 @@ func Open(data []byte, pin string) (*Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.Manifest.Name != stem {
-		return nil, errors.New("backup manifest does not match its file name")
+	if a.Manifest.RSAKey != id {
+		return nil, errors.New("backup manifest does not match its header")
 	}
 	return a, nil
 }
@@ -359,8 +389,8 @@ func decodeTables(b []byte) (map[string]*store.Table, error) {
 	return t, nil
 }
 
-// Restore replaces the database's contents (sessions excepted) with the backup's, re-sealed with the live key,
-// and writes the backup's files into the data directory. The caller restarts SAM afterwards.
+// Restore replaces the database's contents (sessions and backup keys excepted) with the backup's, re-sealed with
+// the live key, and writes the backup's files into the data directory. The caller restarts SAM afterwards.
 func Restore(ctx context.Context, st *store.Store, live *secret.Sealer, dataDir string, a *Archive) (cleared int, err error) {
 	if a.Manifest.SchemaVersion > store.SchemaLatest() {
 		return 0, fmt.Errorf("the backup is from a newer SAM (schema %d, this build has %d); upgrade first", a.Manifest.SchemaVersion, store.SchemaLatest())
@@ -369,7 +399,7 @@ func Restore(ctx context.Context, st *store.Store, live *secret.Sealer, dataDir 
 	if err != nil {
 		return 0, err
 	}
-	err = st.Replace(ctx, func(map[string]*store.Table) (map[string]*store.Table, error) {
+	err = st.Replace(ctx, store.DataTables, func(map[string]*store.Table) (map[string]*store.Table, error) {
 		n, err := keystore.Reseal(a.Tables, from, live)
 		cleared = n
 		return a.Tables, err

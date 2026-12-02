@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // DataTables are the tables a backup carries and a restore replaces, in insert order.
 // Sessions are left out on purpose: restoring must not revive old sign-ins. See DETAILS.md §Backups.
 var DataTables = []string{
 	"settings", "meta", "tokens", "account_requests", "group_requests", "join_requests",
-	"managed_groups", "group_owners", "delete_requests", "audit", "outbox",
+	"managed_groups", "group_owners", "delete_requests", "infra_requests", "ownership_offers", "audit", "outbox",
 }
+
+// SealedTables are all tables holding sealed values: what a key rotation rewrites.
+var SealedTables = append(append([]string{}, DataTables...), "backup_keys")
 
 // Table is a logical dump of one table: column names and rows of string, int64 or nil values.
 type Table struct {
@@ -72,13 +76,13 @@ func (s *Store) Export(ctx context.Context) (map[string]*Table, int, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT version FROM schema_version`).Scan(&v); err != nil {
 		return nil, 0, err
 	}
-	out, err := s.dump(ctx, tx)
+	out, err := s.dump(ctx, tx, DataTables)
 	return out, v, err
 }
 
-func (s *Store) dump(ctx context.Context, q querier) (map[string]*Table, error) {
+func (s *Store) dump(ctx context.Context, q querier, tables []string) (map[string]*Table, error) {
 	out := map[string]*Table{}
-	for _, name := range DataTables {
+	for _, name := range tables {
 		rows, err := q.QueryContext(ctx, `SELECT * FROM `+name)
 		if err != nil {
 			return nil, fmt.Errorf("dump %s: %w", name, err)
@@ -120,20 +124,21 @@ func (s *Store) dump(ctx context.Context, q querier) (map[string]*Table, error) 
 	return out, nil
 }
 
-// Replace rewrites every DataTable in one transaction: fn gets the current contents and returns the new ones.
-// Writers are blocked meanwhile (SQLite: one connection; Postgres: table locks). See DETAILS.md §Key rotation.
-func (s *Store) Replace(ctx context.Context, fn func(cur map[string]*Table) (map[string]*Table, error)) error {
+// Replace rewrites the named tables in one transaction: fn gets their current contents and returns the new ones
+// (a table left out is emptied). Writers are blocked meanwhile (SQLite: one connection; Postgres: table locks).
+// See DETAILS.md §Key rotation.
+func (s *Store) Replace(ctx context.Context, tables []string, fn func(cur map[string]*Table) (map[string]*Table, error)) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if s.postgres {
-		if _, err := tx.ExecContext(ctx, `LOCK TABLE `+strings.Join(DataTables, ", ")+` IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE `+strings.Join(tables, ", ")+` IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return err
 		}
 	}
-	cur, err := s.dump(ctx, tx)
+	cur, err := s.dump(ctx, tx, tables)
 	if err != nil {
 		return err
 	}
@@ -146,7 +151,7 @@ func (s *Store) Replace(ctx context.Context, fn func(cur map[string]*Table) (map
 			return fmt.Errorf("unknown table %q", name)
 		}
 	}
-	for _, name := range DataTables {
+	for _, name := range tables {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+name); err != nil {
 			return err
 		}
@@ -182,4 +187,50 @@ func (s *Store) Replace(ctx context.Context, fn func(cur map[string]*Table) (map
 		stmt.Close()
 	}
 	return tx.Commit()
+}
+
+// BackupKey is an RSA key pair for encrypting backups; PrivateKey is sealed.
+type BackupKey struct {
+	ID         string // fingerprint of the public key
+	PublicPEM  string
+	PrivateKey string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	CreatedBy  string
+}
+
+const backupKeyCols = `id, public_pem, private_key, created_at, expires_at, created_by`
+
+func scanBackupKey(sc interface{ Scan(...any) error }) (*BackupKey, error) {
+	k := &BackupKey{}
+	var c, e int64
+	if err := sc.Scan(&k.ID, &k.PublicPEM, &k.PrivateKey, &c, &e, &k.CreatedBy); err != nil {
+		return nil, notFound(err)
+	}
+	k.CreatedAt, k.ExpiresAt = time.Unix(c, 0), time.Unix(e, 0)
+	return k, nil
+}
+
+// PutBackupKey stores a key pair (an existing id is left as it is).
+func (s *Store) PutBackupKey(ctx context.Context, k *BackupKey) error {
+	_, err := s.exec(ctx, `INSERT INTO backup_keys (`+backupKeyCols+`) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+		k.ID, k.PublicPEM, k.PrivateKey, k.CreatedAt.Unix(), k.ExpiresAt.Unix(), k.CreatedBy)
+	return err
+}
+
+// GetBackupKey loads a key pair by id.
+func (s *Store) GetBackupKey(ctx context.Context, id string) (*BackupKey, error) {
+	return scanBackupKey(s.queryRow(ctx, `SELECT `+backupKeyCols+` FROM backup_keys WHERE id = ?`, id))
+}
+
+// CurrentBackupKey is the newest key pair that has not expired.
+func (s *Store) CurrentBackupKey(ctx context.Context) (*BackupKey, error) {
+	return scanBackupKey(s.queryRow(ctx, `SELECT `+backupKeyCols+` FROM backup_keys WHERE expires_at > ? ORDER BY created_at DESC LIMIT 1`, s.unix()))
+}
+
+// CountBackupKeys counts stored key pairs (current and retired).
+func (s *Store) CountBackupKeys(ctx context.Context) (int, error) {
+	var n int
+	err := s.queryRow(ctx, `SELECT COUNT(*) FROM backup_keys`).Scan(&n)
+	return n, err
 }

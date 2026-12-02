@@ -270,6 +270,15 @@ var migrations = []string{
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	)`,
+	// Backup RSA key pairs; private keys sealed. Never part of a backup. See DETAILS.md §Backups.
+	`CREATE TABLE backup_keys (
+		id TEXT PRIMARY KEY,
+		public_pem TEXT NOT NULL,
+		private_key TEXT NOT NULL,
+		created_at BIGINT NOT NULL,
+		expires_at BIGINT NOT NULL,
+		created_by TEXT NOT NULL
+	)`,
 }
 
 func b2i(b bool) int {

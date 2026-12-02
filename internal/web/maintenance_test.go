@@ -10,14 +10,17 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/specnet-io/specnet-account-manager/internal/backup"
 	"github.com/specnet-io/specnet-account-manager/internal/keystore"
+	"github.com/specnet-io/specnet-account-manager/internal/s3/s3test"
 	"github.com/specnet-io/specnet-account-manager/internal/secret"
 	"github.com/specnet-io/specnet-account-manager/internal/settings"
+	"github.com/specnet-io/specnet-account-manager/internal/store"
 )
 
-func (b *browser) upload(path string, fields map[string]string, fileName string, file []byte) (int, string, http.Header) {
+func (b *browser) upload(path string, fields map[string]string, files map[string][]byte) (int, string, http.Header) {
 	b.h.t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -25,8 +28,10 @@ func (b *browser) upload(path string, fields map[string]string, fileName string,
 	for k, v := range fields {
 		mw.WriteField(k, v)
 	}
-	fw, _ := mw.CreateFormFile("file", fileName)
-	fw.Write(file)
+	for field, data := range files {
+		fw, _ := mw.CreateFormFile(field, field+".bin")
+		fw.Write(data)
+	}
 	mw.Close()
 	resp, err := b.c.Post(b.h.base+path, mw.FormDataContentType(), &body)
 	if err != nil {
@@ -92,34 +97,54 @@ func TestRotateEncryptionKey(t *testing.T) {
 	}
 }
 
+func init() { backup.KeyBits = 2048 } // fast keys in tests
+
+// download posts a form and returns the attachment's name and body ("" name: not a download).
+func (b *browser) download(path string) (string, []byte, string) {
+	b.h.t.Helper()
+	resp, err := b.c.PostForm(b.h.base+path, url.Values{"csrf": {b.csrf}})
+	if err != nil {
+		b.h.t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	cd := resp.Header.Get("Content-Disposition")
+	if !strings.HasPrefix(cd, `attachment; filename="`) {
+		return "", nil, string(body)
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(cd, `attachment; filename="`), `"`), body, ""
+}
+
 func TestBackupAndRestore(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
+	h.dir.addUser("keeper", "keeper@example.test", "keeper-password-1", "sam-backup-manager")
 	root := h.browser()
 	root.login("root", "root@example.test")
-	root.get("/admin")
-	st, body := root.post("/admin/backup", nil)
-	must(t, st, body, 200, "Set a backup PIN first")
-
-	root.get("/admin")
-	st, body = root.post("/admin/settings", url.Values{"section": {"Backups"}, "backup_pin": {"12x4"}})
-	must(t, st, body, 200, "4 digits")
-	root.get("/admin")
-	st, body = root.post("/admin/settings", url.Values{"section": {"Backups"}, "backup_pin": {"2468"}})
-	must(t, st, body, 200, "Backups saved")
+	st, body := root.get("/admin")
+	must(t, st, body, 200, "Backup key pair", "Download a backup", "Download private key")
 	h.st.AddManagedGroup(ctx, "devs", "root", "alice")
 
-	resp, err := root.c.PostForm(h.base+"/admin/backup", url.Values{"csrf": {root.csrf}})
-	if err != nil {
-		t.Fatal(err)
+	name, file, _ := root.download("/admin/backup")
+	if !strings.HasPrefix(name, "sam-backup-") || !strings.HasSuffix(name, backup.Ext) {
+		t.Fatalf("backup download: %q", name)
 	}
-	file, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	cd := resp.Header.Get("Content-Disposition")
-	if resp.StatusCode != 200 || !strings.HasPrefix(cd, `attachment; filename="sam-backup-`) || !strings.HasSuffix(cd, `.sambak"`) {
-		t.Fatalf("backup download: %d %q", resp.StatusCode, cd)
+	// The first key pair was made and its public key emailed, alone, to the backup manager.
+	h.notifier.Flush(ctx)
+	m := h.mail.find("backup_key", "keeper@example.test")
+	if m == nil || !strings.Contains(m.Text, "BEGIN PUBLIC KEY") || strings.Contains(m.Text, "PRIVATE") || strings.Contains(m.Text, "Specnet") || len(m.To) != 1 {
+		t.Fatalf("public key email: %+v", m)
 	}
-	name := strings.TrimSuffix(strings.TrimPrefix(cd, `attachment; filename="`), `"`)
+	root.get("/admin")
+	pubName, pub, _ := root.download("/admin/backup-key/public")
+	root.get("/admin")
+	privName, priv, _ := root.download("/admin/backup-key/private")
+	if !strings.HasSuffix(pubName, ".pub.pem") || !strings.HasSuffix(privName, ".key.pem") || !bytes.Contains(priv, []byte("PRIVATE KEY")) {
+		t.Fatalf("key downloads: %s %s", pubName, privName)
+	}
+	if entries, _ := h.st.ListAudit(ctx, "backup_key.exported", 5); len(entries) != 2 {
+		t.Fatalf("key exports not audited: %d", len(entries))
+	}
 
 	// Change things after the backup.
 	h.st.RemoveManagedGroup(ctx, "devs")
@@ -127,27 +152,24 @@ func TestBackupAndRestore(t *testing.T) {
 
 	moder := h.browser()
 	moder.login("mod", "mod@example.test")
-	if st, _, _ := moder.upload("/admin/restore", map[string]string{"pin": "2468", "confirm": "1"}, name, file); st != 403 {
+	if st, _, _ := moder.upload("/admin/restore", map[string]string{"confirm": "1"}, map[string][]byte{"file": file}); st != 403 {
 		t.Fatalf("moderator restored: %d", st)
 	}
-
 	root.get("/admin")
-	st, body, _ = root.upload("/admin/restore", map[string]string{"pin": "1357", "confirm": "1"}, name, file)
-	must(t, st, body, 200, "wrong PIN")
-	root.get("/admin")
-	st, body, _ = root.upload("/admin/restore", map[string]string{"pin": "2468"}, name, file)
+	st, body, _ = root.upload("/admin/restore", nil, map[string][]byte{"file": file})
 	must(t, st, body, 200, "tick the box")
+	root.get("/admin")
+	other, _ := backup.GenerateKey()
+	st, body, _ = root.upload("/admin/restore", map[string]string{"confirm": "1"}, map[string][]byte{"file": file, "public_key": []byte(other.PublicPEM())})
+	must(t, st, body, 200, "not to the uploaded public key")
 	if h.restarts.Load() != 0 {
 		t.Fatal("restarted on a failed restore")
 	}
 
-	// A browser-renamed download, and a blank PIN (uses the saved one).
+	// The keyring is local: no key upload needed.
 	root.get("/admin")
-	st, body, _ = root.upload("/admin/restore", map[string]string{"confirm": "1"}, strings.TrimSuffix(name, backup.Ext)+" (1)"+backup.Ext, file)
+	st, body, _ = root.upload("/admin/restore", map[string]string{"confirm": "1"}, map[string][]byte{"file": file})
 	must(t, st, body, 200, "Restarting", "was restored")
-	if h.restarts.Load() != 1 {
-		t.Fatal("no restart requested")
-	}
 	if _, err := h.st.GetManagedGroup(ctx, "devs"); err != nil {
 		t.Fatal("managed group not restored")
 	}
@@ -155,8 +177,82 @@ func TestBackupAndRestore(t *testing.T) {
 	if h.settings.Get("site_name") == "Changed" || h.settings.Get("oidc_client_secret") != "s3cret" {
 		t.Fatalf("settings not restored: %q", h.settings.Get("site_name"))
 	}
-	entries, _ := h.st.ListAudit(ctx, "backup.restored", 5)
-	if len(entries) != 1 {
-		t.Fatalf("restore not audited: %+v", entries)
+
+	// A rebuilt installation, signed in with the setup link: needs the private key (and checks the public one).
+	h2 := newHarness(t)
+	tok := secret.Token()
+	h2.st.PutToken(ctx, &store.Token{Hash: secret.Hash(tok), Purpose: store.PurposeAdminLink, Subject: "bootstrap", ExpiresAt: time.Now().Add(time.Hour)}, false)
+	setup := h2.browser()
+	setup.get("/admin-link?t=" + tok)
+	setup.post("/admin-link", url.Values{"t": {tok}})
+	setup.get("/admin")
+	st, body, _ = setup.upload("/admin/restore", map[string]string{"confirm": "1"}, map[string][]byte{"file": file})
+	must(t, st, body, 200, "upload that private key")
+	setup.get("/admin")
+	st, body, _ = setup.upload("/admin/restore", map[string]string{"confirm": "1"}, map[string][]byte{"file": file, "private_key": []byte(other.PrivatePEM()), "public_key": pub})
+	must(t, st, body, 200, "not a pair")
+	setup.get("/admin")
+	st, body, _ = setup.upload("/admin/restore", map[string]string{"confirm": "1"}, map[string][]byte{"file": file, "private_key": priv, "public_key": pub})
+	must(t, st, body, 200, "Restarting", "was restored")
+	if _, err := h2.st.GetManagedGroup(ctx, "devs"); err != nil {
+		t.Fatal("managed group not restored on the rebuilt installation")
+	}
+	kp, _ := backup.ParsePrivateKey(priv)
+	if _, err := h2.st.GetBackupKey(ctx, kp.ID); err != nil {
+		t.Fatal("uploaded key not kept for later restores")
+	}
+}
+
+func TestBackupsToS3(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	f, c := s3test.New(t, "bk")
+	h.server.Backups().S3Override = c
+	root := h.browser()
+	root.login("root", "root@example.test")
+	root.get("/admin")
+	st, body := root.post("/admin/settings", url.Values{"section": {"Backups"}, "backup_s3_enabled": {"true"}, "backup_interval": {"2w"},
+		"backup_manager_group": {"sam-backup-manager"}, "backup_key_days": {"182"}, "backup_s3_region": {"us-east-1"}, "backup_keep": {"14"}})
+	must(t, st, body, 200, "hours or days")
+	root.get("/admin")
+	st, body = root.post("/admin/settings", url.Values{"section": {"Backups"}, "backup_s3_enabled": {"true"}, "backup_interval": {"12h"},
+		"backup_manager_group": {"sam-backup-manager"}, "backup_key_days": {"182"}, "backup_s3_region": {"us-east-1"}, "backup_keep": {"14"}})
+	must(t, st, body, 200, "Backups saved", "Write a backup to S3", "Write private key to S3")
+	st, body = root.post("/admin/test/s3", nil)
+	must(t, st, body, 200, "Wrote and deleted a test object in s3://bk/")
+
+	root.get("/admin")
+	name, _, page := root.download("/admin/backup")
+	if name != "" || !strings.Contains(page, "Backup written to s3://bk/backups/sam-backup-") {
+		t.Fatalf("backup with S3 on was downloaded (%q) or not reported:\n%s", name, excerpt(page))
+	}
+	root.get("/admin")
+	name, _, page = root.download("/admin/backup-key/private")
+	if name != "" || !strings.Contains(page, "Private key written to s3://bk/keys/sam-backup-key-") {
+		t.Fatalf("private key with S3 on: %q\n%s", name, excerpt(page))
+	}
+	var backups, pubs, privs int
+	for _, k := range f.Keys() {
+		switch {
+		case strings.HasPrefix(k, "backups/"):
+			backups++
+		case strings.HasSuffix(k, ".pub.pem"):
+			pubs++
+		case strings.HasSuffix(k, ".key.pem"):
+			privs++
+		}
+	}
+	if backups != 1 || pubs != 1 || privs != 1 {
+		t.Fatalf("bucket: %v", f.Keys())
+	}
+	root.get("/admin")
+	st, body = root.post("/admin/backup-key/new", nil)
+	must(t, st, body, 200, "New backup key pair")
+	if n, _ := h.st.CountBackupKeys(ctx); n != 2 {
+		t.Fatalf("keys after replacing: %d", n)
+	}
+	// The manager group is SAM's own: never manageable.
+	if !h.server.reserved("sam-backup-manager") {
+		t.Fatal("backup manager group not reserved")
 	}
 }

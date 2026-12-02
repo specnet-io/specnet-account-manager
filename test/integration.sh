@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Integration tests: real OpenLDAP (LDAPS + StartTLS) and Postgres in throwaway containers. See DETAILS.md §Testing.
+# Integration tests: real OpenLDAP (LDAPS + StartTLS), Postgres and an S3 server (versitygw) in throwaway containers. See DETAILS.md §Testing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DOCKER=${DOCKER:-docker}
 NET=sam-it
-cleanup() { $DOCKER rm -f sam-it-ldap sam-it-pg >/dev/null 2>&1 || true; $DOCKER network rm $NET >/dev/null 2>&1 || true; }
+cleanup() { $DOCKER rm -f sam-it-ldap sam-it-pg sam-it-s3 >/dev/null 2>&1 || true; $DOCKER network rm $NET >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 cleanup
 $DOCKER network create $NET >/dev/null
@@ -16,6 +16,8 @@ $DOCKER run -d --name sam-it-ldap --network $NET --hostname ldap.sam.test \
 $DOCKER run -d --name sam-it-pg --network $NET \
   -e POSTGRES_PASSWORD=it-pg-pw -e POSTGRES_DB=sam \
   docker.io/library/postgres:17-alpine >/dev/null
+# S3 with real Signature V4 checks; each directory under /gw is a bucket.
+$DOCKER run -d --name sam-it-s3 --network $NET --entrypoint sh ghcr.io/versity/versitygw:v1.11.0 -c "mkdir -p /gw/sam-test && exec versitygw --access minioadmin --secret minioadmin --port :9000 posix --nometa /gw" >/dev/null
 
 echo "waiting for OpenLDAP..."
 for _ in $(seq 60); do
@@ -38,6 +40,7 @@ for _ in $(seq 60); do
 done
 
 LDAP_IP=$($DOCKER inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' sam-it-ldap)
+S3_IP=$($DOCKER inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' sam-it-s3)
 PG_IP=$($DOCKER inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' sam-it-pg)
 
 export SAM_TEST_LDAP_BIND_DN=cn=admin,dc=sam,dc=test SAM_TEST_LDAP_BIND_PASSWORD=it-admin-pw SAM_TEST_LDAP_BASE_DN=dc=sam,dc=test
@@ -49,3 +52,5 @@ echo "== LDAP + StartTLS"
 SAM_TEST_LDAP_URL="ldap://${LDAP_IP}:389" go test -tags integration -count=1 -run Integration -v ./internal/directory/ | grep -E "^(--- |ok|FAIL)"
 echo "== Postgres store"
 go test -count=1 -run TestStore -v ./internal/store/ | grep -E '^(=== RUN|--- |ok|FAIL)'
+echo "== S3"
+SAM_TEST_S3="http://${S3_IP}:9000" go test -count=1 -run TestS3Integration -v ./internal/s3/ | grep -E '^(--- |ok|FAIL)'

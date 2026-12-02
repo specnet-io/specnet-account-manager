@@ -44,7 +44,8 @@ func TestAllTemplatesRender(t *testing.T) {
 		m, err := n.Render(name, []string{"a@b.test"}, Data{"Name": "N", "Link": "https://x/y?t=1", "Username": "u", "Hours": 1, "Note": "n",
 			"NewEmail": "e@x.test", "Group": "g", "Requester": "r", "Description": "d", "Justification": "j", "Email": "e@x.test",
 			"KeyType": "ssh-ed25519", "Fingerprint": "SHA256:x", "Comment": "c", "By": "m", "Owners": "o", "Approved": true, "Added": true,
-			"Reason": "why", "OwnerGroup": "sam-admins", "Infra": true, "Owned": true, "From": "f", "To": "t", "Accepted": true})
+			"Reason": "why", "OwnerGroup": "sam-admins", "Infra": true, "Owned": true, "From": "f", "To": "t", "Accepted": true,
+			"PublicKey": "-----BEGIN PUBLIC KEY-----", "Expires": "2027-06-01"})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

@@ -201,6 +201,7 @@ func runOnce(ctx context.Context) (restart bool, err error) {
 	}
 	go n.Run(rctx)
 	go housekeeping(rctx, st, s, log)
+	go srv.RunBackups(rctx)
 
 	hs := &http.Server{
 		Addr:              e.listen,

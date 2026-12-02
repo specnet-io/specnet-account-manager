@@ -46,6 +46,7 @@ type harness struct {
 	sealer   *secret.Sealer
 	dataDir  string
 	restarts atomic.Int32
+	server   *Server
 }
 
 func newHarness(t *testing.T) *harness {
@@ -79,6 +80,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	srv.DirectoryOverride = h.dir
+	h.server = srv
 	h.srv.Config.Handler = srv.Handler()
 	h.srv.Start()
 	t.Cleanup(h.srv.Close)

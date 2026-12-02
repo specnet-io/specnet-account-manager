@@ -42,15 +42,35 @@
   {{if eq .ID "directory-ldap"}}<form method="post" action="/admin/test/ldap" class="row-form">{{template "csrf" $.CSRF}}<button>Test directory connection</button></form>{{end}}
   {{if eq .ID "sign-in-oidc"}}<form method="post" action="/admin/test/oidc" class="row-form">{{template "csrf" $.CSRF}}<button>Test issuer discovery</button></form>{{end}}
   {{if eq .ID "backups"}}
+  {{with $.Data.Backup}}
+  <form method="post" action="/admin/test/s3" class="row-form">{{template "csrf" $.CSRF}}<button {{if not .S3}}disabled title="turn on S3 and save first"{{end}}>Test S3 bucket</button></form>
+  <h3>Backup key pair</h3>
+  <dl class="facts">
+    {{if .Key}}<dt>Current key</dt><dd class="mono">{{.Key.ID}}</dd>
+    <dt>Valid</dt><dd>{{.Key.CreatedAt.UTC.Format "2006-01-02"}} to {{.Key.ExpiresAt.UTC.Format "2006-01-02"}}</dd>
+    {{else}}<dt>Current key</dt><dd>none yet: one is made with the first backup, or within a minute of starting</dd>{{end}}
+    <dt>Key pairs kept</dt><dd>{{.KeyCount}} (older ones stay so their backups still restore)</dd>
+    <dt>Destination</dt><dd>{{if .S3}}<span class="mono">{{.S3}}</span> (backups/ and keys/){{else if .S3Error}}S3 misconfigured: {{.S3Error}}{{else}}download to this browser{{end}}</dd>
+    {{if .Auto}}<dt>Automatic</dt><dd>every {{.Interval}}; last {{if .Last.IsZero}}never{{else}}{{.Last.UTC.Format "2006-01-02 15:04 MST"}}{{end}}, next about {{.Next.UTC.Format "2006-01-02 15:04 MST"}}</dd>{{end}}
+    {{with .LastError}}<dt>Last failure</dt><dd class="danger-text">{{.}}</dd>{{end}}
+  </dl>
+  <p class="muted small">Backups are encrypted to the current RSA key pair (RSA-OAEP wrapping an AES-256-GCM key). SAM keeps the private keys, encrypted with its own key, and replaces the pair every {{$.Data.KeyDays}} days. A new public key is {{if $.Data.KeyEmail}}emailed to each member of the backup manager group{{else}}not emailed (turned off above){{end}}{{if .S3}} and both halves are written to keys/{{end}}. Keep a copy of each private key outside SAM: without SAM's database it is the only way to open a backup.</p>
+  <div class="row-form">
+    <form method="post" action="/admin/backup-key/public">{{template "csrf" $.CSRF}}<button>{{if .S3}}Write public key to S3{{else}}Download public key{{end}}</button></form>
+    <form method="post" action="/admin/backup-key/private">{{template "csrf" $.CSRF}}<button class="danger">{{if .S3}}Write private key to S3{{else}}Download private key{{end}}</button></form>
+    <form method="post" action="/admin/backup-key/new">{{template "csrf" $.CSRF}}<button>Replace key pair now</button></form>
+  </div>
   <h3>Create a backup</h3>
-  <p class="muted small">Downloads one encrypted file with the database (everything except sign-in sessions), the data directory's files, and an encryption key made for this backup alone: the copy inside is re-sealed with it, so the site's own key never leaves the server. The file is locked with HMAC-SHA256(PIN, file name without extension).</p>
-  <form method="post" action="/admin/backup" class="row-form">{{template "csrf" $.CSRF}}<button {{if not $.Data.BackupReady}}disabled title="set a backup PIN first"{{end}}>Download a backup</button></form>
+  <p class="muted small">One encrypted file with the database (everything except sign-in sessions and backup keys), the data directory's files, and a data key made for this backup alone: the copy inside is re-sealed with it, so the site's own encryption key never leaves the server.</p>
+  <form method="post" action="/admin/backup" class="row-form">{{template "csrf" $.CSRF}}<button>{{if .S3}}Write a backup to S3{{else}}Download a backup{{end}}</button></form>
+  {{end}}
   <h3>Restore a backup</h3>
-  <p class="muted small">Replaces all data (requests, groups and owners, settings, activity, queued mail) with the backup's, re-sealed with this site's encryption key, then restarts SAM. Directory users and groups are not touched. Current sign-ins stay valid.</p>
+  <p class="muted small">Replaces all data (requests, groups and owners, settings, activity, queued mail) with the backup's, re-sealed with this site's encryption key, then restarts SAM. Directory users and groups are not touched. Current sign-ins stay valid. If this installation doesn't have the backup's key pair (for example a rebuilt server, signed in with <code>sam admin-link</code>), upload its private key too; it is kept for later restores. The public key is optional and only checked against the other files.</p>
   <form method="post" action="/admin/restore" enctype="multipart/form-data" class="stack">
     {{template "csrf" $.CSRF}}
     <label>Backup file <input type="file" name="file" accept=".sambak" required></label>
-    <label>PIN <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" placeholder="{{if $.Data.BackupReady}}blank uses the saved PIN{{else}}4 digits{{end}}"></label>
+    <label>Private key (optional) <input type="file" name="private_key" accept=".pem"></label>
+    <label>Public key (optional) <input type="file" name="public_key" accept=".pem"></label>
     <label class="check"><input type="checkbox" name="confirm" value="1" required> Replace all current data with this backup</label>
     <button class="danger">Restore and restart</button>
   </form>

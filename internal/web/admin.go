@@ -52,7 +52,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	p.Data["Callback"] = s.cfg.BaseURL + "/auth/callback"
 	p.Data["KeyFingerprint"] = s.sealer.Fingerprint()
 	p.Data["KeySource"] = s.cfg.KeySource
-	p.Data["BackupReady"] = s.settings.IsSet("backup_pin")
+	p.Data["Backup"] = s.backups.Status(r.Context())
+	p.Data["KeyDays"] = s.settings.Int("backup_key_days")
+	p.Data["KeyEmail"] = s.settings.Bool("backup_key_email")
 	s.render(w, r, http.StatusOK, "admin", p)
 }
 
@@ -121,6 +123,12 @@ func (s *Server) adminTest(w http.ResponseWriter, r *http.Request) {
 	case "oidc":
 		section, ok = "Sign-in (OIDC)", "The issuer's discovery document loaded."
 		err = s.oidc.Check(ctx)
+	case "s3":
+		section = "Backups"
+		var where string
+		if where, err = s.backups.TestS3(ctx); err == nil {
+			ok = "Wrote and deleted a test object in " + where + "keys/; listing backups/ works."
+		}
 	case "mail":
 		section = "Notifications"
 		to := strings.TrimSpace(r.PostFormValue("to"))
