@@ -140,7 +140,34 @@ func exercise(t *testing.T, s *Store) {
 	ir2 := &InfraRequest{GroupName: "g1", Requester: "dave", Status: StatusPending}
 	must(t, s.CreateInfraRequest(ctx, ir2))
 
+	// ownership offers: accepting swaps the offering owner for the recipient, once
+	of := &OwnershipOffer{GroupName: "g1", From: "dave", To: "erin"}
+	must(t, s.CreateOwnershipOffer(ctx, of))
+	if l, _ := s.ListOwnershipOffers(ctx, "", "erin", StatusPending, 10); len(l) != 1 || l[0].From != "dave" {
+		t.Fatalf("offers: %v", l)
+	}
+	must(t, s.AcceptOwnershipOffer(ctx, of.ID))
+	if g, _ := s.GetManagedGroup(ctx, "g1"); len(g.Owners) != 1 || g.Owners[0] != "erin" {
+		t.Fatalf("after accept: %v", g.Owners)
+	}
+	if s.AcceptOwnershipOffer(ctx, of.ID) != ErrNotFound {
+		t.Fatal("offer accepted twice")
+	}
+	stale := &OwnershipOffer{GroupName: "g1", From: "dave", To: "frank"}
+	must(t, s.CreateOwnershipOffer(ctx, stale))
+	if err := s.AcceptOwnershipOffer(ctx, stale.ID); err != ErrOfferStale {
+		t.Fatalf("offer from a former owner: %v", err)
+	}
+	if g, _ := s.GetManagedGroup(ctx, "g1"); len(g.Owners) != 1 || g.Owners[0] != "erin" {
+		t.Fatalf("stale offer changed owners: %v", g.Owners)
+	}
+	open := &OwnershipOffer{GroupName: "g1", From: "erin", To: "frank"}
+	must(t, s.CreateOwnershipOffer(ctx, open))
+
 	must(t, s.RemoveManagedGroup(ctx, "g1"))
+	if got, _ := s.GetOwnershipOffer(ctx, open.ID); got.Status != StatusCancelled {
+		t.Fatalf("pending offer kept after remove: %s", got.Status)
+	}
 	if _, err := s.GetManagedGroup(ctx, "g1"); err != ErrNotFound {
 		t.Fatal("remove")
 	}

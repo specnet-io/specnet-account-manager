@@ -1,0 +1,5 @@
+Subject: {{.To}} {{if .Accepted}}accepted{{else}}declined{{end}} ownership of {{.Group}}
+
+Hello {{.Name}},
+
+{{.To}} {{if .Accepted}}accepted your offer: they now own the group "{{.Group}}" and you are no longer an owner.{{else}}declined your offer of the group "{{.Group}}". You are still an owner.{{end}}

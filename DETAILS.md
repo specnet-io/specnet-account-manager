@@ -65,7 +65,7 @@ Groups come in three kinds (user request, 2026-12-02; replaces the admin-owned g
 |---|---|---|
 | Owner | One or more users | The admin group |
 | Members, join requests, description | Owners and moderators | Moderators and admins |
-| Owners (add, remove, transfer) | Moderators | Admins, by handing it back to one user owner |
+| Owners (add, remove, transfer) | Moderators directly; an owner by an offer the new owner accepts | Admins, by handing it back to one user owner |
 | Delete | Owners only | Admins only |
 | Stop managing (directory group kept) | Moderators | Admins only |
 | Join requests decided from | The group page (owners); pending requests if it has no owner | Pending requests (moderators and admins) |
@@ -75,6 +75,9 @@ Groups come in three kinds (user request, 2026-12-02; replaces the admin-owned g
   - At creation, through the request form's *Make infrastructure-group* checkbox. The moderator approves it as usual, and the requester becomes the first member, not the owner.
   - From a moderator adopting an existing group with the same checkbox.
   - Later, from the group page: an owner sends a request (`infra_requests`, optional reason). Moderators and admins are emailed, and either can approve or deny it on access-management's pending requests. Approval drops all user owners. It is refused if the requester no longer owns the group (ownership may have moved since). The requester can cancel and is emailed the decision. There is one request per group at a time.
+- **Transfer between users (managed-groups only):** an owner offers their ownership to another user from the group page (`ownership_offers`). No moderator or admin is involved, but nothing changes until the recipient accepts, from my-access (*Ownership offers*) or the group page. Accepting makes the recipient an owner and removes the offering owner; other co-owners keep their ownership.
+  - The recipient can decline and the offering owner can cancel. Each owner has one open offer at a time, and the offering owner is emailed the outcome.
+  - An offer can only be accepted while its maker still owns the group and it is still a managed-group. Becoming an infra-group, being released or being deleted voids open offers.
 - **Back to a managed-group:** only admins, from the group page's *Convert to managed-group*, naming the new owner (required, so the group always has an owner who can delete it).
 - **Where it's stored:** like owners, this lives in SAM's database, not in LDAP (column `admin_owned` = infra; FreeIPA's `membermanager` isn't used). Admins and moderators are **direct** members of their groups, re-read every 5 minutes.
 

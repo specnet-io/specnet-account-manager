@@ -4,6 +4,18 @@
   <p class="muted small">Your group memberships, the groups you own, and groups you can ask to join.</p>
 </section>
 
+{{with .Data.Offers}}
+<section class="card" id="offers">
+  <h2>Ownership offers</h2>
+  {{range .}}
+  <div class="request offer"><span class="tag owned">ownership offer</span> {{.From}} wants to transfer ownership of <a href="/groups/{{.GroupName}}"><strong>{{.GroupName}}</strong></a> to you <span class="muted small">{{when .CreatedAt}}</span>
+    <form method="post" action="/groups/{{.GroupName}}/ownership-offers/{{.ID}}" class="row-form">{{template "csrf" $.CSRF}}<input type="hidden" name="back" value="/access">
+      <button name="decision" value="accept" class="primary" title="You become an owner of {{.GroupName}} and {{.From}} stops being one.">Accept ownership</button>
+      <button name="decision" value="decline" class="danger">Decline</button></form></div>
+  {{end}}
+</section>
+{{end}}
+
 <section class="card" id="memberships">
   <h2>Current memberships</h2>
   {{if .Data.MemberOf}}

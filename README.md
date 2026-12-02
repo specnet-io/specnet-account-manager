@@ -10,6 +10,7 @@ Your directory (FreeIPA, or OpenLDAP) stays the source of truth. People sign in 
 - **my-account:** change their password (or reset a forgotten one by email), add and remove SSH public keys (type and RSA size rules are configurable), and update their contact details (name, email, phone, title); email changes are confirmed by a link
 - **my-access:** see their memberships by kind (native, infrastructure, managed, owned), manage the groups they own, browse the group library, ask to join groups, leave groups
 - ask for a new security group; once approved they own it and manage its members, and they can delete it
+- transfer a group they own to another user, who must accept it (no moderator needed)
 - hand a group they own to the organisation as an **infrastructure-group** (moderators or administrators approve)
 - Gravatar profile pictures, from their email address
 

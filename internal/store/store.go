@@ -253,6 +253,18 @@ var migrations = []string{
 		decision_note TEXT NOT NULL
 	)`,
 	`CREATE INDEX infra_requests_status ON infra_requests (status)`,
+	// Ownership transfers between users (user request 2026-12-02): an owner offers, the new owner accepts.
+	// See DETAILS.md §Group ownership.
+	`CREATE TABLE ownership_offers (
+		id TEXT PRIMARY KEY,
+		group_name TEXT NOT NULL,
+		from_user TEXT NOT NULL,
+		to_user TEXT NOT NULL,
+		status TEXT NOT NULL,
+		created_at BIGINT NOT NULL,
+		updated_at BIGINT NOT NULL
+	)`,
+	`CREATE INDEX ownership_offers_to ON ownership_offers (to_user, status)`,
 }
 
 func b2i(b bool) int {
@@ -815,9 +827,12 @@ func (s *Store) SetInfra(ctx context.Context, name string, infra bool, owner str
 		tx.Rollback()
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM group_owners WHERE group_name = ?`), name); err != nil {
-		tx.Rollback()
-		return err
+	for _, q := range []string{`DELETE FROM group_owners WHERE group_name = ?`,
+		`UPDATE ownership_offers SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`} {
+		if _, err := tx.ExecContext(ctx, s.q(q), name); err != nil {
+			tx.Rollback()
+			return err
+		}
 	}
 	if !infra {
 		if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO group_owners (group_name, username) VALUES (?, ?)`), name, owner); err != nil {
@@ -846,6 +861,7 @@ func (s *Store) RemoveManagedGroup(ctx context.Context, name string) error {
 		`DELETE FROM group_owners WHERE group_name = ?`,
 		`UPDATE join_requests SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
 		`UPDATE infra_requests SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
+		`UPDATE ownership_offers SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
 		`DELETE FROM managed_groups WHERE name = ?`,
 	} {
 		if _, err := s.exec(ctx, q, name); err != nil {
@@ -1073,6 +1089,140 @@ func (s *Store) SetInfraRequestStatus(ctx context.Context, id, from, to, by, not
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ---- ownership offers ----
+
+// OwnershipOffer is an owner of a managed-group offering their ownership to another user, who must accept it.
+type OwnershipOffer struct {
+	ID        string
+	GroupName string
+	From      string
+	To        string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+const offerCols = `id, group_name, from_user, to_user, status, created_at, updated_at`
+
+func scanOffer(sc interface{ Scan(...any) error }) (*OwnershipOffer, error) {
+	o := &OwnershipOffer{}
+	var c, u int64
+	if err := sc.Scan(&o.ID, &o.GroupName, &o.From, &o.To, &o.Status, &c, &u); err != nil {
+		return nil, notFound(err)
+	}
+	o.CreatedAt, o.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
+	return o, nil
+}
+
+// CreateOwnershipOffer stores a new pending offer.
+func (s *Store) CreateOwnershipOffer(ctx context.Context, o *OwnershipOffer) error {
+	if o.ID == "" {
+		o.ID = NewID()
+	}
+	now := s.unix()
+	o.Status, o.CreatedAt, o.UpdatedAt = StatusPending, time.Unix(now, 0), time.Unix(now, 0)
+	_, err := s.exec(ctx, `INSERT INTO ownership_offers (`+offerCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		o.ID, o.GroupName, o.From, o.To, o.Status, now, now)
+	return err
+}
+
+// GetOwnershipOffer loads one offer.
+func (s *Store) GetOwnershipOffer(ctx context.Context, id string) (*OwnershipOffer, error) {
+	return scanOffer(s.queryRow(ctx, `SELECT `+offerCols+` FROM ownership_offers WHERE id = ?`, id))
+}
+
+// ListOwnershipOffers lists offers filtered by group, recipient and/or status ("" = any), newest first.
+func (s *Store) ListOwnershipOffers(ctx context.Context, group, to, status string, limit int) ([]*OwnershipOffer, error) {
+	query := `SELECT ` + offerCols + ` FROM ownership_offers WHERE 1=1`
+	var args []any
+	if group != "" {
+		query += ` AND group_name = ?`
+		args = append(args, group)
+	}
+	if to != "" {
+		query += ` AND to_user = ?`
+		args = append(args, to)
+	}
+	if status != "" {
+		query += ` AND status = ?`
+		args = append(args, status)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*OwnershipOffer
+	for rows.Next() {
+		o, err := scanOffer(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// SetOwnershipOfferStatus moves an offer from one status to another (compare-and-set).
+func (s *Store) SetOwnershipOfferStatus(ctx context.Context, id, from, to string) error {
+	res, err := s.exec(ctx, `UPDATE ownership_offers SET status = ?, updated_at = ? WHERE id = ? AND status = ?`, to, s.unix(), id, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ErrOfferStale means an offer can no longer be accepted: the offering user no longer owns the group, or it is
+// no longer a managed-group.
+var ErrOfferStale = errors.New("ownership offer no longer valid")
+
+// AcceptOwnershipOffer carries out a pending offer in one transaction: the recipient becomes an owner and the
+// offering user stops being one. Other owners are kept.
+func (s *Store) AcceptOwnershipOffer(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	fail := func(err error) error {
+		tx.Rollback()
+		return err
+	}
+	o, err := scanOffer(tx.QueryRowContext(ctx, s.q(`SELECT `+offerCols+` FROM ownership_offers WHERE id = ?`), id))
+	if err != nil {
+		return fail(err)
+	}
+	if o.Status != StatusPending {
+		return fail(ErrNotFound)
+	}
+	var infra int64
+	if err := tx.QueryRowContext(ctx, s.q(`SELECT admin_owned FROM managed_groups WHERE name = ?`), o.GroupName).Scan(&infra); err != nil || infra != 0 {
+		return fail(ErrOfferStale)
+	}
+	res, err := tx.ExecContext(ctx, s.q(`DELETE FROM group_owners WHERE group_name = ? AND username = ?`), o.GroupName, o.From)
+	if err != nil {
+		return fail(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fail(ErrOfferStale)
+	}
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO group_owners (group_name, username) VALUES (?, ?) ON CONFLICT (group_name, username) DO NOTHING`), o.GroupName, o.To); err != nil {
+		return fail(err)
+	}
+	res, err = tx.ExecContext(ctx, s.q(`UPDATE ownership_offers SET status = ?, updated_at = ? WHERE id = ? AND status = ?`), StatusApproved, s.unix(), id, StatusPending)
+	if err != nil {
+		return fail(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fail(ErrNotFound)
+	}
+	return tx.Commit()
 }
 
 // ---- audit ----

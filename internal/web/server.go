@@ -169,6 +169,8 @@ func (s *Server) Handler() http.Handler {
 	// Ownership, infra requests, delete and release: who may is checked in the handlers (DETAILS.md §Group ownership).
 	mux.Handle("POST /groups/{name}/owners", user(s.groupOwners))
 	mux.Handle("POST /groups/{name}/hand-back", user(s.handBack))
+	mux.Handle("POST /groups/{name}/ownership-offer", user(s.offerOwnership))
+	mux.Handle("POST /groups/{name}/ownership-offers/{id}", user(s.decideOffer))
 	mux.Handle("POST /groups/{name}/infra-request", user(s.requestInfra))
 	mux.Handle("POST /groups/{name}/infra-requests/{id}/cancel", user(s.cancelInfra))
 	mux.Handle("POST /groups/{name}/delete", user(s.deleteGroup))

@@ -292,3 +292,116 @@ func between(s, from, to string) string {
 	}
 	return s
 }
+
+// Owners transfer a managed-group to another user without moderators or admins; nothing changes until the new
+// owner accepts. Not offered on infra-groups.
+func TestOwnershipOffers(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	alice, bob, carol, mod := h.browser(), h.browser(), h.browser(), h.browser()
+	alice.login("alice", "alice@example.test")
+	bob.login("bob", "bob@example.test")
+	carol.login("carol", "carol@example.test")
+	mod.login("mod", "mod@example.test")
+	if err := h.dir.CreateGroup(ctx, "team-x", "x", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.AddManagedGroup(ctx, "team-x", "test", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	h.st.AddOwner(ctx, "team-x", "carol")
+	offer := func(to string) *store.OwnershipOffer {
+		t.Helper()
+		l, _ := h.st.ListOwnershipOffers(ctx, "team-x", to, store.StatusPending, 1)
+		if len(l) == 0 {
+			t.Fatalf("no pending offer to %s", to)
+		}
+		return l[0]
+	}
+	owners := func() []string { o, _ := h.st.Owners(ctx, "team-x"); return o }
+
+	st, body := alice.get("/groups/team-x")
+	must(t, st, body, 200, ">Transfer ownership</button>", `title="They must accept before anything changes.`)
+	if st, _ = bob.post("/groups/team-x/ownership-offer", url.Values{"username": {"bob"}}); st != 403 {
+		t.Fatalf("non-owner offered the group: %d", st)
+	}
+	st, body = alice.post("/groups/team-x/ownership-offer", url.Values{"username": {"carol"}})
+	must(t, st, body, 200, "carol already owns this group")
+	st, body = alice.post("/groups/team-x/ownership-offer", url.Values{"username": {"nobody"}})
+	must(t, st, body, 200, "No account named nobody")
+
+	// offer: nothing changes yet, bob is asked
+	st, body = alice.post("/groups/team-x/ownership-offer", url.Values{"username": {"bob"}})
+	must(t, st, body, 200, "Offer sent to bob. You stay an owner until they accept.", "Cancel offer")
+	if o := owners(); !has(o, "alice") || has(o, "bob") {
+		t.Fatalf("offer alone changed owners: %v", o)
+	}
+	st, body = alice.post("/groups/team-x/ownership-offer", url.Values{"username": {"root"}})
+	must(t, st, body, 200, "You already offered this group to bob")
+	h.notifier.Flush(ctx)
+	if h.mail.find("ownership_offer", "bob@example.test") == nil {
+		t.Fatal("bob not told about the offer")
+	}
+	st, body = bob.get("/access")
+	must(t, st, body, 200, "Ownership offers", "alice wants to transfer ownership of", "team-x", "Accept ownership")
+	o := offer("bob")
+	if st, _ = carol.post("/groups/team-x/ownership-offers/"+o.ID, url.Values{"decision": {"accept"}}); st != 403 {
+		t.Fatalf("someone else accepted the offer: %d", st)
+	}
+	if st, _ = carol.post("/groups/team-x/ownership-offers/"+o.ID, url.Values{"decision": {"cancel"}}); st != 403 {
+		t.Fatalf("someone else cancelled the offer: %d", st)
+	}
+
+	// accept: bob replaces alice; carol stays
+	st, body = bob.post("/groups/team-x/ownership-offers/"+o.ID, url.Values{"decision": {"accept"}, "back": {"/access"}})
+	must(t, st, body, 200, "You now own team-x", "Members (")
+	if ow := owners(); !has(ow, "bob") || !has(ow, "carol") || has(ow, "alice") || len(ow) != 2 {
+		t.Fatalf("after accept: %v", ow)
+	}
+	h.notifier.Flush(ctx)
+	if m := h.mail.find("ownership_offer_decided", "alice@example.test"); m == nil || !strings.Contains(m.Text, "accepted") {
+		t.Fatal("alice not told it was accepted")
+	}
+	if h.mail.find("ownership_changed", "carol@example.test") == nil {
+		t.Fatal("co-owner not told")
+	}
+
+	// decline keeps everything; cancel withdraws
+	bob.post("/groups/team-x/ownership-offer", url.Values{"username": {"alice"}})
+	st, body = alice.post("/groups/team-x/ownership-offers/"+offer("alice").ID, url.Values{"decision": {"decline"}, "back": {"/access"}})
+	must(t, st, body, 200, "Offer declined", "Access management")
+	if ow := owners(); !has(ow, "bob") || has(ow, "alice") {
+		t.Fatalf("decline changed owners: %v", ow)
+	}
+	bob.post("/groups/team-x/ownership-offer", url.Values{"username": {"root"}})
+	st, body = bob.post("/groups/team-x/ownership-offers/"+offer("root").ID, url.Values{"decision": {"cancel"}})
+	must(t, st, body, 200, "Offer cancelled")
+
+	// an offer from someone who has since lost ownership can't be accepted
+	carol.post("/groups/team-x/ownership-offer", url.Values{"username": {"alice"}})
+	stale := offer("alice")
+	mod.get("/groups/team-x")
+	mod.post("/groups/team-x/owners", url.Values{"action": {"remove"}, "username": {"carol"}})
+	st, body = alice.post("/groups/team-x/ownership-offers/"+stale.ID, url.Values{"decision": {"accept"}})
+	must(t, st, body, 200, "no longer valid: carol no longer owns team-x")
+	if has(owners(), "alice") {
+		t.Fatal("stale offer made alice an owner")
+	}
+
+	// infra-groups: open offers are voided and no new ones can be made
+	bob.post("/groups/team-x/ownership-offer", url.Values{"username": {"alice"}})
+	pending := offer("alice")
+	if err := h.st.SetInfra(ctx, "team-x", true, ""); err != nil {
+		t.Fatal(err)
+	}
+	st, body = alice.post("/groups/team-x/ownership-offers/"+pending.ID, url.Values{"decision": {"accept"}})
+	must(t, st, body, 200, "That offer is no longer open")
+	if st, _ = bob.post("/groups/team-x/ownership-offer", url.Values{"username": {"alice"}}); st != 403 {
+		t.Fatalf("offer on an infra-group: %d", st)
+	}
+	root := h.browser()
+	root.login("root", "root@example.test")
+	if _, body = root.get("/groups/team-x"); strings.Contains(body, ">Transfer ownership</button>") {
+		t.Fatal("transfer offered on an infra-group")
+	}
+}

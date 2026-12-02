@@ -40,9 +40,27 @@
   <form method="post" action="/groups/{{$name}}/description" class="row-form">{{template "csrf" .CSRF}}<input name="description" value="{{$g.Description}}" maxlength="256"><button>Save</button></form>
 </section>
 {{end}}
-{{if or .Data.CanRequestInfra .Data.InfraRequest .Data.CanSetOwners .Data.CanHandBack}}
-<section class="card">
+{{if or .Data.CanRequestInfra .Data.InfraRequest .Data.CanSetOwners .Data.CanHandBack .Data.CanOffer .Data.Offers}}
+<section class="card" id="ownership">
   <h2>Ownership</h2>
+  {{range .Data.Offers}}
+  {{if eq .To $.Session.Username}}
+  <div class="offer"><span class="tag owned">ownership offer</span> {{.From}} wants to transfer ownership of {{$name}} to you <span class="muted small">{{when .CreatedAt}}</span>
+    <form method="post" action="/groups/{{$name}}/ownership-offers/{{.ID}}" class="row-form">{{template "csrf" $.CSRF}}
+      <button name="decision" value="accept" class="primary" title="You become an owner of {{$name}} and {{.From}} stops being one.">Accept ownership</button>
+      <button name="decision" value="decline" class="danger">Decline</button></form></div>
+  {{else if eq .From $.Session.Username}}
+  <div class="offer"><span class="tag pending">waiting</span> You offered ownership to {{.To}} <span class="muted small">{{when .CreatedAt}}</span>. You stay an owner until they accept.
+    <form method="post" action="/groups/{{$name}}/ownership-offers/{{.ID}}" class="row-form">{{template "csrf" $.CSRF}}<button name="decision" value="cancel">Cancel offer</button></form></div>
+  {{else if or $.Data.Owns $.Data.CanSetOwners}}
+  <p class="muted small"><span class="tag pending">waiting</span> {{.From}} offered ownership to {{.To}}.</p>
+  {{end}}
+  {{end}}
+  {{if .Data.CanOffer}}
+  <form method="post" action="/groups/{{$name}}/ownership-offer" class="row-form">{{template "csrf" .CSRF}}
+    <input name="username" placeholder="new owner's username" required autocapitalize="none">
+    <button title="They must accept before anything changes. Once they do, they become an owner and you stop being one; other owners stay.">Transfer ownership</button></form>
+  {{end}}
   {{with .Data.InfraRequest}}
   <p><span class="tag pending">waiting</span> {{.Requester}} asked to make this an infrastructure-group <span class="muted small">{{when .CreatedAt}}</span>. Moderators or {{$ag}} decide it.</p>
   {{with .Reason}}<blockquote>{{.}}</blockquote>{{end}}

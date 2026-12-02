@@ -144,6 +144,7 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 
 	greqs, _ := s.store.ListGroupRequests(ctx, "", se.Username, 50)
 	ireqs, _ := s.store.ListInfraRequests(ctx, "", se.Username, "", 50)
+	p.Data["Offers"], _ = s.store.ListOwnershipOffers(ctx, "", se.Username, store.StatusPending, 50)
 	p.Data["MemberOf"] = memberOf
 	p.Data["Owned"] = owned
 	p.Data["Library"] = library
@@ -269,6 +270,10 @@ func (s *Server) group(w http.ResponseWriter, r *http.Request) {
 	p.Data["CanSetOwners"] = !m.mg.Infra && m.isMod
 	p.Data["CanHandBack"] = m.mg.Infra && m.isAdmin
 	p.Data["CanRequestInfra"] = !m.mg.Infra && m.isOwner
+	p.Data["CanOffer"] = !m.mg.Infra && m.isOwner
+	if !m.mg.Infra {
+		p.Data["Offers"], _ = s.store.ListOwnershipOffers(r.Context(), m.mg.Name, "", store.StatusPending, 50)
+	}
 	p.Data["AdminGroup"] = s.settings.Get("admin_group")
 	if ir, _ := s.store.ListInfraRequests(r.Context(), m.mg.Name, "", store.StatusPending, 1); len(ir) > 0 {
 		p.Data["InfraRequest"] = ir[0]
@@ -533,6 +538,133 @@ func (s *Server) groupOwners(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifier.Notify(ctx, "ownership_changed", s.emailsOf(ctx, m.dir, sortedKeys(notifyUsers)), notify.Data{"Group": m.mg.Name, "By": sessionFrom(r).Username, "Owners": ownerList})
 	s.back(w, r, back, "Owners updated.", false)
+}
+
+// offerOwnership: an owner of a managed-group offers their ownership to another user. Nothing changes until that
+// user accepts (decideOffer); no moderator or admin is involved. See DETAILS.md §Group ownership.
+func (s *Server) offerOwnership(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.loadManaged(w, r)
+	if !ok {
+		return
+	}
+	back := s.groupPath(m.mg.Name)
+	if m.mg.Infra {
+		s.fail(w, r, http.StatusForbidden, "Infrastructure-groups belong to "+s.settings.Get("admin_group")+" and can't be transferred to a user this way.")
+		return
+	}
+	if !m.isOwner {
+		s.fail(w, r, http.StatusForbidden, "Only the group's owners can transfer it.")
+		return
+	}
+	ctx := r.Context()
+	se := sessionFrom(r)
+	name := strings.ToLower(strings.TrimSpace(r.PostFormValue("username")))
+	u, err := m.dir.GetUser(ctx, name)
+	if name == "" || err != nil {
+		s.back(w, r, back, "No account named "+name+".", true)
+		return
+	}
+	if u.Disabled {
+		s.back(w, r, back, u.Username+"'s account is disabled.", true)
+		return
+	}
+	if has(m.mg.Owners, u.Username) {
+		s.back(w, r, back, u.Username+" already owns this group.", true)
+		return
+	}
+	open, _ := s.store.ListOwnershipOffers(ctx, m.mg.Name, "", store.StatusPending, 50)
+	for _, o := range open {
+		if o.From == se.Username {
+			s.back(w, r, back, "You already offered this group to "+o.To+". Cancel that offer first.", true)
+			return
+		}
+	}
+	o := &store.OwnershipOffer{GroupName: m.mg.Name, From: se.Username, To: u.Username}
+	if err := s.store.CreateOwnershipOffer(ctx, o); err != nil {
+		s.back(w, r, back, "Something went wrong. Try again.", true)
+		return
+	}
+	s.audit(r, "group.ownership_offered", m.mg.Name, "to: "+u.Username)
+	s.notifier.Notify(ctx, "ownership_offer", []string{u.Email}, notify.Data{"Name": u.Name(), "Group": m.mg.Name, "From": se.Username, "Link": s.link("/access", nil)})
+	s.back(w, r, back, "Offer sent to "+u.Username+". You stay an owner until they accept.", false)
+}
+
+// decideOffer: the recipient accepts or declines an ownership offer; the offering owner can cancel it.
+func (s *Server) decideOffer(w http.ResponseWriter, r *http.Request) {
+	m, ok := s.loadManaged(w, r)
+	if !ok {
+		return
+	}
+	back := s.groupPath(m.mg.Name)
+	if r.PostFormValue("back") == "/access" {
+		back = "/access"
+	}
+	ctx := r.Context()
+	se := sessionFrom(r)
+	o, err := s.store.GetOwnershipOffer(ctx, r.PathValue("id"))
+	if err != nil || o.GroupName != m.mg.Name || o.Status != store.StatusPending {
+		s.back(w, r, back, "That offer is no longer open.", true)
+		return
+	}
+	decision := r.PostFormValue("decision")
+	if decision == "cancel" {
+		if o.From != se.Username {
+			s.fail(w, r, http.StatusForbidden, "Only the owner who made the offer can cancel it.")
+			return
+		}
+		if err := s.store.SetOwnershipOfferStatus(ctx, o.ID, store.StatusPending, store.StatusCancelled); err != nil {
+			s.back(w, r, back, "That offer is no longer open.", true)
+			return
+		}
+		s.audit(r, "group.ownership_offer_cancelled", m.mg.Name, "to: "+o.To)
+		s.back(w, r, back, "Offer cancelled.", false)
+		return
+	}
+	if o.To != se.Username {
+		s.fail(w, r, http.StatusForbidden, "This offer is for "+o.To+".")
+		return
+	}
+	from, _ := m.dir.GetUser(ctx, o.From)
+	tellFrom := func(accepted bool) {
+		if from != nil {
+			s.notifier.Notify(ctx, "ownership_offer_decided", []string{from.Email}, notify.Data{"Name": from.Name(), "Group": m.mg.Name, "To": o.To, "Accepted": accepted})
+		}
+	}
+	switch decision {
+	case "decline":
+		if err := s.store.SetOwnershipOfferStatus(ctx, o.ID, store.StatusPending, store.StatusDenied); err != nil {
+			s.back(w, r, back, "That offer is no longer open.", true)
+			return
+		}
+		s.audit(r, "group.ownership_offer_declined", m.mg.Name, "from: "+o.From)
+		tellFrom(false)
+		s.back(w, r, back, "Offer declined.", false)
+	case "accept":
+		err := s.store.AcceptOwnershipOffer(ctx, o.ID)
+		if errors.Is(err, store.ErrOfferStale) {
+			_ = s.store.SetOwnershipOfferStatus(ctx, o.ID, store.StatusPending, store.StatusCancelled)
+			s.back(w, r, back, "This offer is no longer valid: "+o.From+" no longer owns "+m.mg.Name+".", true)
+			return
+		}
+		if err != nil {
+			s.back(w, r, back, "That offer is no longer open.", true)
+			return
+		}
+		s.audit(r, "group.ownership_transferred", m.mg.Name, o.From+" -> "+o.To)
+		tellFrom(true)
+		if owners, _ := s.store.Owners(ctx, m.mg.Name); len(owners) > 1 {
+			var others []string
+			for _, x := range owners {
+				if x != o.To {
+					others = append(others, x)
+				}
+			}
+			s.notifier.Notify(ctx, "ownership_changed", s.emailsOf(ctx, m.dir, others), notify.Data{"Group": m.mg.Name, "By": se.Username, "Owners": strings.Join(owners, ", ")})
+		}
+		s.back(w, r, s.groupPath(m.mg.Name), "You now own "+m.mg.Name+".", false)
+	default:
+		s.back(w, r, back, "Unknown action.", true)
+	}
 }
 
 // handBack turns an infra-group back into a managed-group with one user owner (admins only).
