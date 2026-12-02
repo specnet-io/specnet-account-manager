@@ -237,6 +237,34 @@ var migrations = []string{
 		decision_note TEXT NOT NULL
 	)`,
 	`CREATE INDEX delete_requests_status ON delete_requests (status)`,
+	// Infrastructure groups (user request 2026-12-02): admin_owned now means "infra group, owned by admin_group";
+	// deletion approval is gone (owners delete), so open delete requests are dropped and delete_approval is ignored.
+	// Owners ask for conversion to infra through infra_requests. See DETAILS.md §Group ownership.
+	`UPDATE delete_requests SET status = 'cancelled' WHERE status = 'pending'`,
+	`CREATE TABLE infra_requests (
+		id TEXT PRIMARY KEY,
+		group_name TEXT NOT NULL,
+		requester TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		status TEXT NOT NULL,
+		created_at BIGINT NOT NULL,
+		updated_at BIGINT NOT NULL,
+		decided_by TEXT NOT NULL,
+		decision_note TEXT NOT NULL
+	)`,
+	`CREATE INDEX infra_requests_status ON infra_requests (status)`,
+	// Ownership transfers between users (user request 2026-12-02): an owner offers, the new owner accepts.
+	// See DETAILS.md §Group ownership.
+	`CREATE TABLE ownership_offers (
+		id TEXT PRIMARY KEY,
+		group_name TEXT NOT NULL,
+		from_user TEXT NOT NULL,
+		to_user TEXT NOT NULL,
+		status TEXT NOT NULL,
+		created_at BIGINT NOT NULL,
+		updated_at BIGINT NOT NULL
+	)`,
+	`CREATE INDEX ownership_offers_to ON ownership_offers (to_user, status)`,
 }
 
 func b2i(b bool) int {
@@ -582,21 +610,20 @@ type GroupRequest struct {
 	UpdatedAt     time.Time
 	DecidedBy     string
 	DecisionNote  string
-	// Asked for by the requester; applied when the group is created.
-	AdminOwned     bool
-	DeleteApproval bool
+	// Infra: the requester asked for an infrastructure group (owned by admin_group, not by them).
+	Infra bool
 }
 
-const groupReqCols = `id, name, description, justification, requester, status, created_at, updated_at, decided_by, decision_note, admin_owned, delete_approval`
+// admin_owned is the infra flag (column name kept from before the rename).
+const groupReqCols = `id, name, description, justification, requester, status, created_at, updated_at, decided_by, decision_note, admin_owned`
 
 func scanGroupReq(sc interface{ Scan(...any) error }) (*GroupRequest, error) {
 	r := &GroupRequest{}
-	var c, u, ao, da int64
-	if err := sc.Scan(&r.ID, &r.Name, &r.Description, &r.Justification, &r.Requester, &r.Status, &c, &u, &r.DecidedBy, &r.DecisionNote, &ao, &da); err != nil {
+	var c, u, infra int64
+	if err := sc.Scan(&r.ID, &r.Name, &r.Description, &r.Justification, &r.Requester, &r.Status, &c, &u, &r.DecidedBy, &r.DecisionNote, &infra); err != nil {
 		return nil, notFound(err)
 	}
-	r.CreatedAt, r.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
-	r.AdminOwned, r.DeleteApproval = ao != 0, da != 0
+	r.CreatedAt, r.UpdatedAt, r.Infra = time.Unix(c, 0), time.Unix(u, 0), infra != 0
 	return r, nil
 }
 
@@ -607,8 +634,8 @@ func (s *Store) CreateGroupRequest(ctx context.Context, r *GroupRequest) error {
 	}
 	now := s.unix()
 	r.CreatedAt, r.UpdatedAt = time.Unix(now, 0), time.Unix(now, 0)
-	_, err := s.exec(ctx, `INSERT INTO group_requests (`+groupReqCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Name, r.Description, r.Justification, r.Requester, r.Status, now, now, r.DecidedBy, r.DecisionNote, b2i(r.AdminOwned), b2i(r.DeleteApproval))
+	_, err := s.exec(ctx, `INSERT INTO group_requests (`+groupReqCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Name, r.Description, r.Justification, r.Requester, r.Status, now, now, r.DecidedBy, r.DecisionNote, b2i(r.Infra))
 	return err
 }
 
@@ -763,32 +790,35 @@ type ManagedGroup struct {
 	Name      string
 	CreatedAt time.Time
 	CreatedBy string
-	Owners    []string // users; empty while AdminOwned
-	// AdminOwned groups belong to the group admin group (setting group_admin_group): only its members manage them.
-	AdminOwned bool
-	// DeleteApproval makes deleting the group wait for a group admin's approval.
-	DeleteApproval bool
+	Owners    []string // users; empty for infra groups
+	// Infra groups (infrastructure groups) belong to the organisation: the admin group (setting admin_group) owns
+	// them. Stored in the admin_owned column.
+	Infra bool
 }
 
-const managedCols = `name, created_at, created_by, admin_owned, delete_approval`
+const managedCols = `name, created_at, created_by, admin_owned`
 
 func scanManaged(sc interface{ Scan(...any) error }) (*ManagedGroup, error) {
 	g := &ManagedGroup{}
-	var c, ao, da int64
-	if err := sc.Scan(&g.Name, &c, &g.CreatedBy, &ao, &da); err != nil {
+	var c, infra int64
+	if err := sc.Scan(&g.Name, &c, &g.CreatedBy, &infra); err != nil {
 		return nil, notFound(err)
 	}
-	g.CreatedAt, g.AdminOwned, g.DeleteApproval = time.Unix(c, 0), ao != 0, da != 0
+	g.CreatedAt, g.Infra = time.Unix(c, 0), infra != 0
 	return g, nil
 }
 
-// SetGroupFlags sets a managed group's ownership options. Making it admin-owned drops its user owners.
-func (s *Store) SetGroupFlags(ctx context.Context, name string, adminOwned, deleteApproval bool) error {
+// SetInfra makes a managed group an infra group (dropping its user owners) or, with infra false, a user-owned
+// group whose only owner is owner.
+func (s *Store) SetInfra(ctx context.Context, name string, infra bool, owner string) error {
+	if !infra && owner == "" {
+		return errors.New("a managed group needs an owner")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, s.q(`UPDATE managed_groups SET admin_owned = ?, delete_approval = ? WHERE name = ?`), b2i(adminOwned), b2i(deleteApproval), name)
+	res, err := tx.ExecContext(ctx, s.q(`UPDATE managed_groups SET admin_owned = ? WHERE name = ?`), b2i(infra), name)
 	if err != nil {
 		tx.Rollback()
 		return err
@@ -797,8 +827,15 @@ func (s *Store) SetGroupFlags(ctx context.Context, name string, adminOwned, dele
 		tx.Rollback()
 		return ErrNotFound
 	}
-	if adminOwned {
-		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM group_owners WHERE group_name = ?`), name); err != nil {
+	for _, q := range []string{`DELETE FROM group_owners WHERE group_name = ?`,
+		`UPDATE ownership_offers SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`} {
+		if _, err := tx.ExecContext(ctx, s.q(q), name); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	if !infra {
+		if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO group_owners (group_name, username) VALUES (?, ?)`), name, owner); err != nil {
 			tx.Rollback()
 			return err
 		}
@@ -823,7 +860,8 @@ func (s *Store) RemoveManagedGroup(ctx context.Context, name string) error {
 	for _, q := range []string{
 		`DELETE FROM group_owners WHERE group_name = ?`,
 		`UPDATE join_requests SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
-		`UPDATE delete_requests SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
+		`UPDATE infra_requests SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
+		`UPDATE ownership_offers SET status = 'cancelled' WHERE group_name = ? AND status = 'pending'`,
 		`DELETE FROM managed_groups WHERE name = ?`,
 	} {
 		if _, err := s.exec(ctx, q, name); err != nil {
@@ -962,10 +1000,10 @@ func (s *Store) TransferOwnership(ctx context.Context, group, newOwner string) e
 	return tx.Commit()
 }
 
-// ---- delete requests ----
+// ---- infra requests ----
 
-// DeleteRequest asks a group admin to approve deleting a group that has DeleteApproval set.
-type DeleteRequest struct {
+// InfraRequest is an owner asking moderators or admins to turn their managed group into an infra group.
+type InfraRequest struct {
 	ID           string
 	GroupName    string
 	Requester    string
@@ -977,10 +1015,10 @@ type DeleteRequest struct {
 	DecisionNote string
 }
 
-const deleteReqCols = `id, group_name, requester, reason, status, created_at, updated_at, decided_by, decision_note`
+const infraReqCols = `id, group_name, requester, reason, status, created_at, updated_at, decided_by, decision_note`
 
-func scanDeleteReq(sc interface{ Scan(...any) error }) (*DeleteRequest, error) {
-	r := &DeleteRequest{}
+func scanInfraReq(sc interface{ Scan(...any) error }) (*InfraRequest, error) {
+	r := &InfraRequest{}
 	var c, u int64
 	if err := sc.Scan(&r.ID, &r.GroupName, &r.Requester, &r.Reason, &r.Status, &c, &u, &r.DecidedBy, &r.DecisionNote); err != nil {
 		return nil, notFound(err)
@@ -989,30 +1027,34 @@ func scanDeleteReq(sc interface{ Scan(...any) error }) (*DeleteRequest, error) {
 	return r, nil
 }
 
-// CreateDeleteRequest stores a new pending delete request.
-func (s *Store) CreateDeleteRequest(ctx context.Context, r *DeleteRequest) error {
+// CreateInfraRequest stores a new pending infra request.
+func (s *Store) CreateInfraRequest(ctx context.Context, r *InfraRequest) error {
 	if r.ID == "" {
 		r.ID = NewID()
 	}
 	now := s.unix()
 	r.CreatedAt, r.UpdatedAt = time.Unix(now, 0), time.Unix(now, 0)
-	_, err := s.exec(ctx, `INSERT INTO delete_requests (`+deleteReqCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.exec(ctx, `INSERT INTO infra_requests (`+infraReqCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.GroupName, r.Requester, r.Reason, r.Status, now, now, r.DecidedBy, r.DecisionNote)
 	return err
 }
 
-// GetDeleteRequest loads one delete request.
-func (s *Store) GetDeleteRequest(ctx context.Context, id string) (*DeleteRequest, error) {
-	return scanDeleteReq(s.queryRow(ctx, `SELECT `+deleteReqCols+` FROM delete_requests WHERE id = ?`, id))
+// GetInfraRequest loads one infra request.
+func (s *Store) GetInfraRequest(ctx context.Context, id string) (*InfraRequest, error) {
+	return scanInfraReq(s.queryRow(ctx, `SELECT `+infraReqCols+` FROM infra_requests WHERE id = ?`, id))
 }
 
-// ListDeleteRequests lists delete requests filtered by group and/or status ("" = any), newest first.
-func (s *Store) ListDeleteRequests(ctx context.Context, group, status string, limit int) ([]*DeleteRequest, error) {
-	query := `SELECT ` + deleteReqCols + ` FROM delete_requests WHERE 1=1`
+// ListInfraRequests lists infra requests filtered by group, requester and/or status ("" = any), newest first.
+func (s *Store) ListInfraRequests(ctx context.Context, group, requester, status string, limit int) ([]*InfraRequest, error) {
+	query := `SELECT ` + infraReqCols + ` FROM infra_requests WHERE 1=1`
 	var args []any
 	if group != "" {
 		query += ` AND group_name = ?`
 		args = append(args, group)
+	}
+	if requester != "" {
+		query += ` AND requester = ?`
+		args = append(args, requester)
 	}
 	if status != "" {
 		query += ` AND status = ?`
@@ -1025,9 +1067,9 @@ func (s *Store) ListDeleteRequests(ctx context.Context, group, status string, li
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*DeleteRequest
+	var out []*InfraRequest
 	for rows.Next() {
-		r, err := scanDeleteReq(rows)
+		r, err := scanInfraReq(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -1036,9 +1078,9 @@ func (s *Store) ListDeleteRequests(ctx context.Context, group, status string, li
 	return out, rows.Err()
 }
 
-// SetDeleteRequestStatus moves a delete request from one status to another (compare-and-set).
-func (s *Store) SetDeleteRequestStatus(ctx context.Context, id, from, to, by, note string) error {
-	res, err := s.exec(ctx, `UPDATE delete_requests SET status = ?, updated_at = ?, decided_by = ?, decision_note = ? WHERE id = ? AND status = ?`,
+// SetInfraRequestStatus moves an infra request from one status to another (compare-and-set).
+func (s *Store) SetInfraRequestStatus(ctx context.Context, id, from, to, by, note string) error {
+	res, err := s.exec(ctx, `UPDATE infra_requests SET status = ?, updated_at = ?, decided_by = ?, decision_note = ? WHERE id = ? AND status = ?`,
 		to, s.unix(), by, note, id, from)
 	if err != nil {
 		return err
@@ -1047,6 +1089,140 @@ func (s *Store) SetDeleteRequestStatus(ctx context.Context, id, from, to, by, no
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ---- ownership offers ----
+
+// OwnershipOffer is an owner of a managed-group offering their ownership to another user, who must accept it.
+type OwnershipOffer struct {
+	ID        string
+	GroupName string
+	From      string
+	To        string
+	Status    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+const offerCols = `id, group_name, from_user, to_user, status, created_at, updated_at`
+
+func scanOffer(sc interface{ Scan(...any) error }) (*OwnershipOffer, error) {
+	o := &OwnershipOffer{}
+	var c, u int64
+	if err := sc.Scan(&o.ID, &o.GroupName, &o.From, &o.To, &o.Status, &c, &u); err != nil {
+		return nil, notFound(err)
+	}
+	o.CreatedAt, o.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
+	return o, nil
+}
+
+// CreateOwnershipOffer stores a new pending offer.
+func (s *Store) CreateOwnershipOffer(ctx context.Context, o *OwnershipOffer) error {
+	if o.ID == "" {
+		o.ID = NewID()
+	}
+	now := s.unix()
+	o.Status, o.CreatedAt, o.UpdatedAt = StatusPending, time.Unix(now, 0), time.Unix(now, 0)
+	_, err := s.exec(ctx, `INSERT INTO ownership_offers (`+offerCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		o.ID, o.GroupName, o.From, o.To, o.Status, now, now)
+	return err
+}
+
+// GetOwnershipOffer loads one offer.
+func (s *Store) GetOwnershipOffer(ctx context.Context, id string) (*OwnershipOffer, error) {
+	return scanOffer(s.queryRow(ctx, `SELECT `+offerCols+` FROM ownership_offers WHERE id = ?`, id))
+}
+
+// ListOwnershipOffers lists offers filtered by group, recipient and/or status ("" = any), newest first.
+func (s *Store) ListOwnershipOffers(ctx context.Context, group, to, status string, limit int) ([]*OwnershipOffer, error) {
+	query := `SELECT ` + offerCols + ` FROM ownership_offers WHERE 1=1`
+	var args []any
+	if group != "" {
+		query += ` AND group_name = ?`
+		args = append(args, group)
+	}
+	if to != "" {
+		query += ` AND to_user = ?`
+		args = append(args, to)
+	}
+	if status != "" {
+		query += ` AND status = ?`
+		args = append(args, status)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*OwnershipOffer
+	for rows.Next() {
+		o, err := scanOffer(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// SetOwnershipOfferStatus moves an offer from one status to another (compare-and-set).
+func (s *Store) SetOwnershipOfferStatus(ctx context.Context, id, from, to string) error {
+	res, err := s.exec(ctx, `UPDATE ownership_offers SET status = ?, updated_at = ? WHERE id = ? AND status = ?`, to, s.unix(), id, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ErrOfferStale means an offer can no longer be accepted: the offering user no longer owns the group, or it is
+// no longer a managed-group.
+var ErrOfferStale = errors.New("ownership offer no longer valid")
+
+// AcceptOwnershipOffer carries out a pending offer in one transaction: the recipient becomes an owner and the
+// offering user stops being one. Other owners are kept.
+func (s *Store) AcceptOwnershipOffer(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	fail := func(err error) error {
+		tx.Rollback()
+		return err
+	}
+	o, err := scanOffer(tx.QueryRowContext(ctx, s.q(`SELECT `+offerCols+` FROM ownership_offers WHERE id = ?`), id))
+	if err != nil {
+		return fail(err)
+	}
+	if o.Status != StatusPending {
+		return fail(ErrNotFound)
+	}
+	var infra int64
+	if err := tx.QueryRowContext(ctx, s.q(`SELECT admin_owned FROM managed_groups WHERE name = ?`), o.GroupName).Scan(&infra); err != nil || infra != 0 {
+		return fail(ErrOfferStale)
+	}
+	res, err := tx.ExecContext(ctx, s.q(`DELETE FROM group_owners WHERE group_name = ? AND username = ?`), o.GroupName, o.From)
+	if err != nil {
+		return fail(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fail(ErrOfferStale)
+	}
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO group_owners (group_name, username) VALUES (?, ?) ON CONFLICT (group_name, username) DO NOTHING`), o.GroupName, o.To); err != nil {
+		return fail(err)
+	}
+	res, err = tx.ExecContext(ctx, s.q(`UPDATE ownership_offers SET status = ?, updated_at = ? WHERE id = ? AND status = ?`), StatusApproved, s.unix(), id, StatusPending)
+	if err != nil {
+		return fail(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fail(ErrNotFound)
+	}
+	return tx.Commit()
 }
 
 // ---- audit ----

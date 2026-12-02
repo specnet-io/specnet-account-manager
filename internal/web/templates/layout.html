@@ -24,14 +24,12 @@
 <nav class="tabs">
   {{if .IsUser}}
   <a href="/home" {{if eq .Nav "home"}}class="on"{{end}}>home</a>
-  <a href="/profile" {{if eq .Nav "profile"}}class="on"{{end}}>profile</a>
-  <a href="/password" {{if eq .Nav "password"}}class="on"{{end}}>password</a>
-  <a href="/keys" {{if eq .Nav "keys"}}class="on"{{end}}>ssh keys</a>
-  <a href="/groups" {{if eq .Nav "groups"}}class="on"{{end}}>groups</a>
+  <a href="/account" {{if eq .Nav "account"}}class="on"{{end}}>my-account</a>
+  <a href="/access" {{if eq .Nav "access"}}class="on"{{end}}>my-access</a>
   {{end}}
-  {{if .IsMod}}<a href="/mod/accounts" {{if eq .Nav "mod"}}class="on"{{end}}>moderation</a>{{end}}
+  {{if or .IsMod .IsAdmin}}<a href="/mod/requests" {{if eq .Nav "mod"}}class="on"{{end}}>access-management</a>{{end}}
   {{if or .IsMod .IsAdmin}}<a href="/activity" {{if eq .Nav "activity"}}class="on"{{end}}>activity</a>{{end}}
-  {{if .IsAdmin}}<a href="/admin" {{if eq .Nav "admin"}}class="on"{{end}}>administration</a>{{end}}
+  {{if .IsAdmin}}<a href="/admin" {{if eq .Nav "admin"}}class="on"{{end}}>admin-panel</a>{{end}}
 </nav>
 {{end}}
 <main>
@@ -42,9 +40,16 @@
 <footer>{{.Site}}{{with .Support}} · Help: <a href="mailto:{{.}}">{{.}}</a>{{end}} · v{{.Version}}</footer>
 </body>
 </html>{{end}}
-{{define "modtabs"}}<nav class="subtabs">
-<a href="/mod/accounts" {{if eq . "accounts"}}class="on"{{end}}>account requests</a>
-<a href="/mod/group-requests" {{if eq . "greq"}}class="on"{{end}}>group requests</a>
-<a href="/mod/groups" {{if eq . "groups"}}class="on"{{end}}>groups</a>
-<a href="/mod/users" {{if eq . "users"}}class="on"{{end}}>users</a>
+{{define "modtabs"}}{{$t := .Data.ModTab}}<nav class="subtabs">
+<a href="/mod/requests" {{if eq $t "requests"}}class="on"{{end}}>pending-requests</a>
+{{if .IsMod}}<a href="/mod/groups" {{if eq $t "groups"}}class="on"{{end}}>groups</a>
+<a href="/mod/users" {{if eq $t "users"}}class="on"{{end}}>users</a>{{end}}
 </nav>{{end}}
+{{/* group kind legend; the swatch colours are the g-* classes in app.css */}}
+{{define "group_legend"}}<ul class="legend small">
+  <li><span class="swatch g-native"></span>native-group</li>
+  <li><span class="swatch g-infra"></span>infrastructure-group</li>
+  <li><span class="swatch g-managed"></span>managed-group</li>
+  <li><span class="swatch g-owned"></span>owned</li>
+</ul>{{end}}
+{{define "kind_tag"}}{{if not .Managed}}<span class="tag native">native-group</span>{{else if .Infra}}<span class="tag infra">infrastructure-group</span>{{else}}<span class="tag managed">managed-group</span>{{end}}{{end}}

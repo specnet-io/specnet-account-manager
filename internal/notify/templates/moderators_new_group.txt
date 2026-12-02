@@ -1,6 +1,6 @@
 Subject: New group request: {{.Group}}
 
-{{.Requester}} asked for a new group "{{.Group}}".
+{{.Requester}} asked for a new group "{{.Group}}"{{if .Infra}}, as an infrastructure-group{{end}}.
 
 Description: {{.Description}}
 

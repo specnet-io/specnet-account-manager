@@ -1,14 +1,13 @@
 {{define "content"}}
 <section class="card narrow">
   <h1>Request a new group</h1>
-  <p class="muted">Moderators review new groups. Once created, you own it and can manage its members, unless you make it admin-owned.</p>
+  <p class="muted">Moderators review new groups. Once created, you own it and manage its members.</p>
   <form method="post" action="/groups/new" class="stack">
     {{template "csrf" .CSRF}}
     <label>Group name <input name="name" value="{{.Form.Get "name"}}" required autocapitalize="none" spellcheck="false" maxlength="64"></label>
     <label>Description <input name="description" value="{{.Form.Get "description"}}" required maxlength="256"></label>
     <label>Why is it needed? <textarea name="justification" rows="4" required maxlength="2000">{{.Form.Get "justification"}}</textarea></label>
-    <label class="check"><input type="checkbox" name="admin_owned" value="on"{{if .Form.Get "admin_owned"}} checked{{end}}> Admin-owned: give the group to {{.Data.GroupAdminGroup}} instead of owning it yourself. Only its members will manage it.</label>
-    <label class="check"><input type="checkbox" name="delete_approval" value="on"{{if .Form.Get "delete_approval"}} checked{{end}}> Deleting the group needs approval from {{.Data.GroupAdminGroup}}.</label>
+    <label class="check hint" title="The group belongs to the organisation instead of you: {{.Data.AdminGroup}} owns it and moderators manage its members. You are its first member, not its owner."><input type="checkbox" name="infra" value="on"{{if .Form.Get "infra"}} checked{{end}}> Make infrastructure-group</label>
     <button class="primary">Send request</button>
   </form>
 </section>

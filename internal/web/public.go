@@ -290,7 +290,7 @@ func (s *Server) verifyRequest(w http.ResponseWriter, r *http.Request) {
 	if dir, err := s.Dir(); err == nil {
 		s.notifier.Notify(r.Context(), "moderators_new_account", s.moderatorEmails(r.Context(), dir), notify.Data{
 			"Name": req.GivenName + " " + req.Surname, "Email": req.Email, "Username": req.Username,
-			"Justification": req.Justification, "Link": s.link("/mod/accounts", nil),
+			"Justification": req.Justification, "Link": s.link("/mod/requests", nil),
 		})
 	}
 	p := s.page(w, r, "Request confirmed", "")

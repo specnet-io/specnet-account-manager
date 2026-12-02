@@ -1,0 +1,7 @@
+Subject: {{.From}} wants to give you ownership of {{.Group}}
+
+Hello {{.Name}},
+
+{{.From}} offered you ownership of the group "{{.Group}}". Nothing changes until you accept: then you become an owner and {{.From}} stops being one.
+
+Accept or decline it here: {{.Link}}

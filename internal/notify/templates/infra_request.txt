@@ -1,0 +1,8 @@
+Subject: {{.Requester}} asks to make {{.Group}} an infrastructure-group
+
+{{.Requester}}, an owner of the group "{{.Group}}", asked to give it to the organisation as an infrastructure-group. Once approved, the {{.OwnerGroup}} group owns it, moderators manage its members, and its current owners lose ownership.{{if .Reason}}
+
+Their reason:
+{{.Reason}}{{end}}
+
+Approve or deny it here: {{.Link}}

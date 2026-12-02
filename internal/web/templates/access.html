@@ -1,0 +1,83 @@
+{{define "content"}}
+<section class="card">
+  <h1>Access management</h1>
+  <p class="muted small">Your group memberships, the groups you own, and groups you can ask to join.</p>
+</section>
+
+{{with .Data.Offers}}
+<section class="card" id="offers">
+  <h2>Ownership offers</h2>
+  {{range .}}
+  <div class="request offer"><span class="tag owned">ownership offer</span> {{.From}} wants to transfer ownership of <a href="/groups/{{.GroupName}}"><strong>{{.GroupName}}</strong></a> to you <span class="muted small">{{when .CreatedAt}}</span>
+    <form method="post" action="/groups/{{.GroupName}}/ownership-offers/{{.ID}}" class="row-form">{{template "csrf" $.CSRF}}<input type="hidden" name="back" value="/access">
+      <button name="decision" value="accept" class="primary" title="You become an owner of {{.GroupName}} and {{.From}} stops being one.">Accept ownership</button>
+      <button name="decision" value="decline" class="danger">Decline</button></form></div>
+  {{end}}
+</section>
+{{end}}
+
+<section class="card" id="memberships">
+  <h2>Current memberships</h2>
+  {{if .Data.MemberOf}}
+  <div class="kinds">
+    {{/* CSS-only filter: each radio hides the other kinds (app.css, .kinds) */}}
+    <span class="muted small">show:</span>
+    <input type="radio" name="show" id="show-all" checked><label for="show-all">all</label>
+    <input type="radio" name="show" id="show-native"><label for="show-native">native</label>
+    <input type="radio" name="show" id="show-infra"><label for="show-infra">infra</label>
+    <input type="radio" name="show" id="show-managed"><label for="show-managed">managed</label>
+    <input type="radio" name="show" id="show-owned"><label for="show-owned">owned</label>
+    <ul class="chips">{{range .Data.MemberOf}}<li class="g-{{.Kind}}{{if .Owner}} g-owned{{end}}" title="{{if not .Managed}}native-group: not managed here{{else if .Infra}}infrastructure-group{{else}}managed-group{{end}}{{if .Owner}}, owned by you{{end}}">{{if .Managed}}<a href="/groups/{{.Name}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{end}}</ul>
+  </div>
+  {{template "group_legend"}}
+  {{else}}<p class="muted">You are not in any groups.</p>{{end}}
+</section>
+
+<section class="card" id="owned">
+  <div class="head-row"><h2>Owned groups</h2><a class="button" href="/groups/new">Request a new group</a></div>
+  {{if .Data.Owned}}
+  <div class="scroll"><table>
+    <thead><tr><th>Group</th><th>Kind</th><th>Join requests</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Owned}}
+      <tr><td><a class="g-owned" href="/groups/{{.Name}}">{{.Name}}</a></td><td>{{template "kind_tag" .}}</td>
+      <td>{{if .PendingJoins}}<span class="tag pending">{{.PendingJoins}} waiting</span>{{else}}<span class="muted">none</span>{{end}}</td>
+      <td class="right"><a href="/groups/{{.Name}}">manage</a></td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<p class="muted">You don't own any groups.</p>{{end}}
+</section>
+
+<section class="card" id="library">
+  <h2>Group library</h2>
+  <form method="get" action="/access#library" class="row-form"><input name="q" value="{{.Data.Query}}" placeholder="search all managed groups" autocapitalize="none"><button>Search</button>{{if .Data.Query}} <a href="/access#library">clear</a>{{end}}</form>
+  <p class="muted small">{{if .Data.Query}}Every managed group whose name matches.{{else}}Published groups. Search to find the others.{{end}}</p>
+  {{if .Data.Library}}
+  <div class="library"><table>
+    <thead><tr><th>Group</th><th>Kind</th><th>Owners</th><th>You</th></tr></thead>
+    <tbody>
+    {{range .Data.Library}}
+      <tr><td><a class="g-{{.Kind}}{{if .Owner}} g-owned{{end}}" href="/groups/{{.Name}}">{{.Name}}</a></td><td>{{template "kind_tag" .}}</td>
+      <td>{{if .Infra}}{{$.Data.AdminGroup}}{{else}}{{join .Owners ", "}}{{end}}</td>
+      <td>{{if .Owner}}<span class="tag owned">owner</span> {{end}}{{if .Member}}<span class="tag">member</span>{{else if .Pending}}<span class="tag pending">requested</span>{{end}}</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<p class="muted">{{if .Data.Query}}No managed groups match.{{else}}No groups are published yet.{{end}}</p>{{end}}
+</section>
+
+{{if or .Data.Joins .Data.GroupRequests .Data.InfraRequests}}
+<section class="card">
+  <h2>Your requests</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Request</th><th>Status</th><th>When</th></tr></thead>
+    <tbody>
+    {{range .Data.GroupRequests}}<tr><td>New group <strong>{{.Name}}</strong>{{if .Infra}} <span class="tag infra">infrastructure-group</span>{{end}}</td><td><span class="tag {{.Status}}">{{.Status}}</span>{{with .DecisionNote}} <span class="muted small">{{.}}</span>{{end}}</td><td class="small">{{when .CreatedAt}}</td></tr>{{end}}
+    {{range .Data.InfraRequests}}<tr><td>Make <a href="/groups/{{.GroupName}}">{{.GroupName}}</a> an infrastructure-group</td><td><span class="tag {{.Status}}">{{.Status}}</span>{{with .DecisionNote}} <span class="muted small">{{.}}</span>{{end}}</td><td class="small">{{when .CreatedAt}}</td></tr>{{end}}
+    {{range .Data.Joins}}<tr><td>Join <a href="/groups/{{.GroupName}}">{{.GroupName}}</a></td><td><span class="tag {{.Status}}">{{.Status}}</span></td><td class="small">{{when .CreatedAt}}</td></tr>{{end}}
+    </tbody>
+  </table></div>
+</section>
+{{end}}
+{{end}}

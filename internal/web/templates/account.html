@@ -1,0 +1,66 @@
+{{define "content"}}
+{{$u := .Data.User}}
+<section class="card">
+  <div class="profile-head">
+    {{with avatar $u.Email 192}}<img class="avatar lg" src="{{.}}" alt="Profile image" width="96" height="96">{{end}}
+    <div>
+      <h1>{{$u.Name}}</h1>
+      <p class="muted">{{$u.Username}}{{with $u.Email}} · {{.}}{{end}}</p>
+      {{if .Data.Gravatar}}<p class="muted small">Your picture comes from <a href="https://gravatar.com" rel="noopener noreferrer" target="_blank">Gravatar</a>, based on your email address.</p>{{end}}
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Security</h2>
+  <div class="block" id="password">
+    <h3>Password</h3>
+    <form method="post" action="/password" class="stack narrow-form">
+      {{template "csrf" .CSRF}}
+      <input type="text" name="username" value="{{.Session.Username}}" autocomplete="username" hidden>
+      <label>Current password <input type="password" name="current" required autocomplete="current-password"></label>
+      <label>New password <input type="password" name="password" required minlength="{{.Data.MinLength}}" autocomplete="new-password"></label>
+      <label>Repeat new password <input type="password" name="confirm" required minlength="{{.Data.MinLength}}" autocomplete="new-password"></label>
+      <button class="primary">Change password</button>
+    </form>
+    <p class="muted small">Forgot your current password? <a href="/forgot-password">Get a reset link</a>.</p>
+  </div>
+  <div class="block" id="ssh-keys">
+    <h3>SSH keys</h3>
+    {{if .Data.Keys}}
+    <div class="scroll"><table>
+      <thead><tr><th>Type</th><th>Fingerprint</th><th>Comment</th><th></th></tr></thead>
+      <tbody>
+      {{range .Data.Keys}}
+        <tr><td>{{.Type}}{{if .Bits}} ({{.Bits}}){{end}}</td><td class="mono small">{{.Fingerprint}}</td><td>{{.Comment}}</td>
+        <td class="right"><form method="post" action="/keys/delete">{{template "csrf" $.CSRF}}<input type="hidden" name="fingerprint" value="{{.Fingerprint}}"><button class="danger small">Remove</button></form></td></tr>
+      {{end}}
+      </tbody>
+    </table></div>
+    {{else}}<p class="muted">No keys yet.</p>{{end}}
+    <form method="post" action="/keys" class="stack">
+      {{template "csrf" .CSRF}}
+      <label>Add a public key <textarea name="key" rows="3" class="mono" required placeholder="ssh-ed25519 AAAA... you@laptop"></textarea></label>
+      <p class="muted small">Paste the contents of your <code>.pub</code> file. Allowed: {{join .Data.Types ", "}}. RSA keys need at least {{.Data.RSAMin}} bits. Up to {{.Data.Max}} keys.</p>
+      <button class="primary">Add key</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" id="profile">
+  <h2>Profile</h2>
+  <form method="post" action="/profile" class="stack">
+    {{template "csrf" .CSRF}}
+    <div class="grid2">
+    {{range .Data.Fields}}
+      <label>{{.Label}}
+        {{if .Editable}}<input name="{{.Key}}" value="{{.Value}}" maxlength="128" {{if eq .Key "email"}}type="email"{{end}}>
+        {{else}}<input value="{{.Value}}" disabled>{{end}}
+      </label>
+    {{end}}
+    </div>
+    <p class="muted small">Changing your email address sends a confirmation link to the new address.</p>
+    <button class="primary">Save</button>
+  </form>
+</section>
+{{end}}

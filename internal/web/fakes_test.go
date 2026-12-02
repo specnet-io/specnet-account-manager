@@ -149,12 +149,25 @@ func (f *fakeDir) setFAS(group string, fas bool) {
 	f.groups[group].FAS = fas
 }
 
+// nest makes child a member group of parent (creating parent), like ipa group-add-member --groups.
+func (f *fakeDir) nest(parent, child string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gr, ok := f.groups[parent]
+	if !ok {
+		gr = &directory.Group{DN: "cn=" + parent, Name: parent}
+		f.groups[parent] = gr
+	}
+	gr.Subgroups = append(gr.Subgroups, child)
+}
+
 func (f *fakeDir) GetGroup(_ context.Context, n string) (*directory.Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if g, ok := f.groups[n]; ok {
 		c := *g
 		c.Members = append([]string(nil), g.Members...)
+		c.Subgroups = append([]string(nil), g.Subgroups...)
 		sort.Strings(c.Members)
 		return &c, nil
 	}

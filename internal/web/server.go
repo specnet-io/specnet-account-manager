@@ -146,14 +146,18 @@ func (s *Server) Handler() http.Handler {
 	user := func(h http.HandlerFunc) http.Handler { return s.require(roleUser, h) }
 	mux.Handle("GET /home", user(s.userHome))
 	mux.Handle("GET /certs/{file}", user(s.certDownload))
-	mux.Handle("GET /profile", user(s.profile))
+	// my-account: one page; the old pages redirect to their block, their forms post where they always did
+	mux.Handle("GET /account", user(s.account))
+	mux.Handle("GET /profile", user(toAccount("#profile")))
 	mux.Handle("POST /profile", user(s.updateProfile))
-	mux.Handle("GET /password", user(s.passwordForm))
+	mux.Handle("GET /password", user(toAccount("#password")))
 	mux.Handle("POST /password", user(s.changePassword))
-	mux.Handle("GET /keys", user(s.keys))
+	mux.Handle("GET /keys", user(toAccount("#ssh-keys")))
 	mux.Handle("POST /keys", user(s.addKey))
 	mux.Handle("POST /keys/delete", user(s.deleteKey))
-	mux.Handle("GET /groups", user(s.groups))
+	// my-access; group pages stay under /groups/ (links in emails)
+	mux.Handle("GET /access", user(s.access))
+	mux.Handle("GET /groups", user(http.RedirectHandler("/access", http.StatusSeeOther).ServeHTTP))
 	mux.Handle("GET /groups/new", user(s.groupRequestForm))
 	mux.Handle("POST /groups/new", user(s.groupRequest))
 	mux.Handle("GET /groups/{name}", user(s.group))
@@ -162,19 +166,27 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /groups/{name}/members", user(s.groupMembers))
 	mux.Handle("POST /groups/{name}/join-requests/{id}", user(s.decideJoin))
 	mux.Handle("POST /groups/{name}/description", user(s.groupDescription))
-	mux.Handle("POST /groups/{name}/settings", user(s.groupSettings))
-	// Owners, delete and release: moderators, or group admins for admin-owned groups (checked in the handlers).
+	// Ownership, infra requests, delete and release: who may is checked in the handlers (DETAILS.md §Group ownership).
 	mux.Handle("POST /groups/{name}/owners", user(s.groupOwners))
+	mux.Handle("POST /groups/{name}/hand-back", user(s.handBack))
+	mux.Handle("POST /groups/{name}/ownership-offer", user(s.offerOwnership))
+	mux.Handle("POST /groups/{name}/ownership-offers/{id}", user(s.decideOffer))
+	mux.Handle("POST /groups/{name}/infra-request", user(s.requestInfra))
+	mux.Handle("POST /groups/{name}/infra-requests/{id}/cancel", user(s.cancelInfra))
 	mux.Handle("POST /groups/{name}/delete", user(s.deleteGroup))
-	mux.Handle("POST /groups/{name}/delete-requests/{id}", user(s.decideDelete))
 	mux.Handle("POST /groups/{name}/release", user(s.releaseGroup))
+
+	// access-management: pending requests for moderators and admins (each sees what they decide)
+	staff := func(h http.HandlerFunc) http.Handler { return s.require(roleModOrAdmin, h) }
+	mux.Handle("GET /mod", staff(s.modHome))
+	mux.Handle("GET /mod/requests", staff(s.modRequests))
+	mux.Handle("POST /mod/infra-requests/{id}", staff(s.decideInfraRequest))
 
 	// moderators
 	mod := func(h http.HandlerFunc) http.Handler { return s.require(roleModerator, h) }
-	mux.Handle("GET /mod", mod(s.modHome))
-	mux.Handle("GET /mod/accounts", mod(s.modAccounts))
+	mux.Handle("GET /mod/accounts", mod(s.modHome))
 	mux.Handle("POST /mod/accounts/{id}", mod(s.decideAccount))
-	mux.Handle("GET /mod/group-requests", mod(s.modGroupRequests))
+	mux.Handle("GET /mod/group-requests", mod(s.modHome))
 	mux.Handle("POST /mod/group-requests/{id}", mod(s.decideGroupRequest))
 	mux.Handle("GET /mod/groups", mod(s.modGroups))
 	mux.Handle("POST /mod/groups/adopt", mod(s.adoptGroup))

@@ -66,9 +66,9 @@ var Defs = []Def{
 	{Key: "home_links", Section: "Home page", Label: "Platform links", Help: "One per line: label | https://url | optional description. Shown below the message of the day; empty hides the section.", Kind: TextArea},
 	{Key: "home_certs_enabled", Section: "Home page", Label: "Offer CA certificate downloads", Help: "FreeIPA: every trusted CA in the directory (root and intermediates), read live. Otherwise the CA certificate setting under Directory.", Kind: Bool, Default: "true"},
 
-	{Key: "moderator_group", Section: "Roles", Label: "Moderator group", Help: "Directory group whose members approve accounts and manage groups.", Kind: Text, Default: "sam-moderators"},
-	{Key: "admin_group", Section: "Roles", Label: "Administrator group", Help: "Directory group whose members manage these settings.", Kind: Text, Default: "sam-admins"},
-	{Key: "group_admin_group", Section: "Roles", Label: "Group admin group", Help: "Directory group that owns admin-owned groups: only its members manage those, and they approve deleting groups marked as needing approval. SAM never manages this group.", Kind: Text, Default: "idm-admins"},
+	{Key: "moderator_group", Section: "Roles", Label: "Moderator group", Help: "Directory group whose members approve requests and manage group membership, including infrastructure groups (but not their ownership).", Kind: Text, Default: "sam-moderators"},
+	{Key: "admin_group", Section: "Roles", Label: "Administrator group", Help: "Directory group whose members manage these settings and own the infrastructure groups.", Kind: Text, Default: "sam-admins"},
+	{Key: "published_group", Section: "Roles", Label: "Group library group", Help: "Managed groups nested in this directory group are listed in everyone's group library; the rest can only be found by search. Add or remove groups in the directory (FreeIPA: ipa group-add-member <this group> --groups=<group>). SAM never manages this group.", Kind: Text, Default: "sam-published-groups"},
 
 	{Key: "oidc_issuer", Section: "Sign-in (OIDC)", Label: "Issuer URL", Help: "e.g. https://sso.example.com/realms/main", Kind: Text},
 	{Key: "oidc_client_id", Section: "Sign-in (OIDC)", Label: "Client ID", Kind: Text},
